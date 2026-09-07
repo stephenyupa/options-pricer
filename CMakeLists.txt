@@ -13,6 +13,8 @@ option(BUILD_TESTS "Build unit tests" ON)
 
 add_compile_options(-Wall -Wextra)
 
+find_package(Threads REQUIRED)
+
 add_library(options_pricer STATIC
     src/normal_dist.cpp
     src/black_scholes.cpp
@@ -21,9 +23,13 @@ add_library(options_pricer STATIC
     src/fd_pricer.cpp
 )
 target_include_directories(options_pricer PUBLIC include)
+target_link_libraries(options_pricer PUBLIC Threads::Threads)
 
 add_executable(validation_harness app/main.cpp)
 target_link_libraries(validation_harness PRIVATE options_pricer)
+
+add_executable(benchmark_mc app/benchmark_mc.cpp)
+target_link_libraries(benchmark_mc PRIVATE options_pricer)
 
 if(BUILD_TESTS)
     enable_testing()

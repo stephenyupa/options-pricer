@@ -1,18 +1,19 @@
 # options-pricer
 
 A small C++17 options pricing library with no dependencies beyond the
-standard library: a closed-form Black-Scholes pricer, a Monte Carlo pricer
-under geometric Brownian motion, and a Cox-Ross-Rubinstein binomial tree —
-plus a validation harness that checks the three against each other across a
-grid of market parameters (including a negative rate) and prints the
-results.
+standard library: a closed-form Black-Scholes pricer, a multi-threaded Monte
+Carlo pricer under geometric Brownian motion, a Cox-Ross-Rubinstein binomial
+tree, and a Crank-Nicolson finite-difference solver — plus a validation
+harness that checks them against each other across a grid of market
+parameters (including a negative rate) and prints the results.
 
 ## Layout
 
 ```
-include/optionspricer/   public headers (black_scholes.hpp, monte_carlo.hpp, binomial_tree.hpp, ...)
+include/optionspricer/   public headers (black_scholes.hpp, monte_carlo.hpp, binomial_tree.hpp, fd_pricer.hpp, ...)
 src/                      implementations
 app/main.cpp              validation harness (the entry point that matters)
+app/benchmark_mc.cpp      Monte Carlo threading benchmark
 tests/                    unit tests, run via ctest
 ```
 
@@ -26,8 +27,10 @@ cmake .. -DCMAKE_BUILD_TYPE=Release
 cmake --build . -j
 ```
 
-This produces `validation_harness` plus four test executables. Compiles
-clean under `-Wall -Wextra` (enabled by default for every target).
+This produces `validation_harness`, `benchmark_mc`, plus five test
+executables. Compiles clean under `-Wall -Wextra` (enabled by default for
+every target). Threading uses `<thread>` from the standard library only
+(linked via CMake's `Threads::Threads`) — no OpenMP or TBB.
 
 Run the tests:
 
@@ -39,6 +42,12 @@ Run the harness:
 
 ```sh
 ./validation_harness
+```
+
+Run the Monte Carlo threading benchmark:
+
+```sh
+./benchmark_mc
 ```
 
 ## Library usage
@@ -56,18 +65,87 @@ BSResult bs = black_scholes(100.0, 100.0, 0.05, 0.0, 0.20, 1.0, OptionType::Call
 
 MCResult mc = monte_carlo_price(100.0, 100.0, 0.05, 0.0, 0.20, 1.0,
                                  OptionType::Call, /*n_paths=*/100000,
-                                 /*antithetic=*/true, /*seed=*/42);
+                                 /*antithetic=*/true, /*seed=*/42,
+                                 /*n_threads=*/0); // 0 = hardware_concurrency()
 // mc.price, mc.std_error, mc.ci_lower, mc.ci_upper, mc.variance_reduction
 
 double amer_put = binomial_price(100.0, 100.0, 0.05, 0.0, 0.20, 1.0,
                                   OptionType::Put, ExerciseStyle::American,
                                   /*steps=*/500);
+
+BSResult fd = fd_price(100.0, 100.0, 0.05, 0.0, 0.20, 1.0, OptionType::Put,
+                        ExerciseStyle::American, /*M=*/800, /*N=*/800);
+// fd.price, fd.delta, fd.gamma (vega/theta/rho are not computed by this pricer)
 ```
 
 **Conventions**: `vega` and `rho` are per unit change (per 1.00, i.e. per
 100 volatility points / 100 rate points), not per 1%. `theta` is per year,
-not per calendar day. All three pricers take a continuous dividend yield
+not per calendar day. All four pricers take a continuous dividend yield
 `q` (pass `0.0` if none).
+
+## Multi-threaded Monte Carlo
+
+`monte_carlo_price` takes an `n_threads` parameter (default `0`, meaning
+`std::thread::hardware_concurrency()`) that splits path generation across
+`std::thread` workers — standard-library threading only, no OpenMP or TBB.
+
+**Determinism guarantee**: for a fixed `(seed, n_paths)`, the result is
+bit-identical no matter what `n_threads` is. This isn't "close enough" —
+`price`, `std_error`, `ci_lower`, and `ci_upper` compare exactly equal
+(`==`) across `n_threads` = 1, 2, 4, 8, and the auto-detected default. It's
+achieved by three rules, all enforced in `src/monte_carlo.cpp`:
+
+1. **Chunking depends only on `n_paths`, never on `n_threads`.** Paths are
+   split into fixed-size chunks of 2²⁰ (1,048,576) paths each; the number
+   and boundaries of chunks for a given `n_paths` are the same whether you
+   ask for 1 thread or 100. Threads only change how those fixed chunks get
+   *scheduled* — contiguous ranges of chunks are handed to however many
+   workers are actually used (`min(n_threads, n_chunks)`) — never what gets
+   computed.
+2. **Each chunk seeds its own independent RNG stream**, derived from the
+   master seed and the chunk index via `std::seed_seq` (chunk 0 reuses the
+   raw master seed unchanged). Concurrent chunks can't safely share one
+   mutable `std::mt19937_64`, so every chunk gets its own, and which chunk a
+   given path falls into depends only on its index, not on scheduling.
+   A consequence: `n_paths <= 2^20` always lands in a single chunk, so for
+   every path count used by this repo's existing single-threaded tests
+   (<= 500,000), `n_threads=1` reproduces the pre-threading implementation's
+   output exactly, bit-for-bit.
+3. **Partial sums are reduced in chunk-index order**, never completion
+   order. Each chunk accumulates its own partial sum and sum-of-squares
+   (for both the antithetic pair-average estimator and the underlying
+   individual draws); the master thread adds them up `chunk[0] + chunk[1] +
+   ...` regardless of which thread finished which chunk first or fastest.
+   Floating-point addition isn't associative, so fixing the order is what
+   makes the final `price`/`std_error`/CI bit-identical rather than merely
+   statistically equivalent.
+
+Antithetic variates and `variance_reduction` are unaffected: each chunk
+runs the same paired-draw logic as before, just over its own sub-range and
+its own RNG stream, and the pooled sums combine exactly as they did in the
+single-threaded version.
+
+### Measured speedup
+
+`./benchmark_mc` prices a fixed ATM European call (`S=K=100, r=5%,
+sigma=20%, T=1y`) at 10,000,000 antithetic paths across 1/2/4/8 threads, on
+a 12-core Apple Silicon Mac, verifying every run's price against the serial
+run before reporting timing:
+
+| Threads | Price | Wall time (s) | Speedup |
+|---|---|---|---|
+| 1 | 10.450907 | 0.343 | 1.00× |
+| 2 | 10.450907 | 0.170 | 2.01× |
+| 4 | 10.450907 | 0.104 | 3.30× |
+| 8 | 10.450907 | 0.069 | 4.97× |
+
+Every thread count reproduces the exact same price, `10.450907`, to the
+last bit. Speedup falls short of linear (4 threads gives 3.3×, not 4×; 8
+gives 5.0×, not 8×) because this is only a 12-physical-core machine already
+running other work, and because at ~1.05M paths per chunk there are only
+10 chunks total for 10M paths — 8 workers split 10 chunks unevenly (some
+get 2 chunks, some get 1), so the tail worker with 2 chunks caps the
+speedup below what 8 perfectly-balanced workers would achieve.
 
 ## Validation harness
 
@@ -155,6 +233,48 @@ expected from a closed-form analytic pricer.
   11.1516, American call = 12.0089 — a real 0.857 early-exercise premium
   from the dividend, as expected.
 
+## Finite-difference (Crank-Nicolson) pricer
+
+`fd_price` (`src/fd_pricer.cpp`) solves the Black-Scholes PDE directly on a
+grid, rather than sampling paths or building a tree. In backward time
+`tau = T - t`:
+
+```
+V_tau = 0.5*sigma^2*S^2*V_SS + (r-q)*S*V_S - r*V
+```
+
+Central differences on a uniform grid in `S` give a tridiagonal spatial
+operator `L` at each interior node, and a theta-scheme
+
+```
+(I - th*dt*L) V^{n+1} = (I + (1-th)*dt*L) V^n
+```
+
+advances one time step, with `th = 0.5` giving Crank-Nicolson (second order
+in both space and time — `test_fd_pricer` checks the error roughly
+quarters each time `M` and `N` are doubled together).
+
+- **Rannacher smoothing**: pure Crank-Nicolson rings badly against the kink
+  in a vanilla payoff (the second derivative is discontinuous at the
+  strike), producing oscillating gamma near `K`. The first
+  `rannacher_steps` (default 2) run fully implicit (`th = 1.0`) instead,
+  which damps the oscillation, before switching to Crank-Nicolson for the
+  rest of the timeline.
+- **Projected SOR for American exercise**: early exercise turns each time
+  step into a linear complementarity problem (`V >= payoff` everywhere,
+  with complementary slackness) rather than a plain linear solve. Instead
+  of the direct Thomas algorithm used for European contracts, the American
+  case solves that constrained system iteratively with projected
+  successive over-relaxation (SOR with `omega = 1.2`, clamping each
+  updated value to at least the immediate-exercise payoff on every sweep)
+  until the update shrinks below `1e-12` or `20000` iterations pass.
+
+The solver reuses `BSResult` for its output: `price`, `delta`, and `gamma`
+come straight off the grid (central differences around the node `S0` is
+pinned to, so no interpolation is needed for the price itself); `vega`,
+`theta`, and `rho` aren't computed here and stay at `BSResult`'s default of
+`0.0`.
+
 ## Testing
 
 `tests/` has one executable per component, run via `ctest`:
@@ -169,10 +289,21 @@ expected from a closed-form analytic pricer.
   premium is strictly positive.
 - `test_monte_carlo` — checks the analytic price falls inside the 95% CI
   for both plain and antithetic estimators, checks antithetic variates
-  actually reduce variance (`variance_reduction > 1`), and checks standard
-  error shrinks as path count grows.
+  actually reduce variance (`variance_reduction > 1`), checks standard
+  error shrinks as path count grows, and (multi-threading) checks that
+  `price`/`std_error`/`ci_lower`/`ci_upper` are bit-identical across
+  `n_threads` = 1/2/4/8/auto at a path count spanning multiple chunks, that
+  the parallel CI still brackets the analytic price across several strikes
+  and maturities, and that antithetic variance reduction still holds when
+  running multi-threaded.
 - `test_parity` — put-call parity across a 36-scenario grid spanning
   moneyness, volatility, maturity, and rate (including negative).
+- `test_fd_pricer` — checks the Crank-Nicolson error ratio converges near
+  the theoretical 4.0 (second-order in space and time) as `M`/`N` double,
+  put-call parity on the grid, delta/gamma against the closed-form
+  Black-Scholes Greeks, American put dominance over the European price on
+  the same grid, and prints the gamma-ringing difference between
+  Rannacher-smoothed and pure Crank-Nicolson runs near the strike.
 
 ## Implementation notes
 
@@ -187,6 +318,10 @@ expected from a closed-form analytic pricer.
   `variance_reduction` is the ratio of the naive estimator variance (same
   total number of normal draws, treated as independent) to the achieved
   paired-average estimator variance.
+- Monte Carlo path generation parallelizes over fixed, `n_paths`-derived
+  chunks (see "Multi-threaded Monte Carlo" above); this is the one place
+  in the library where `std::thread` is used, and the only reason the
+  library links `Threads::Threads`.
 - The binomial tree is CRR: `u = exp(sigma*sqrt(dt))`, `d = 1/u`,
   `p = (exp((r-q)dt) - d) / (u - d)`, with backward induction comparing
   continuation value against intrinsic exercise value at each node for
