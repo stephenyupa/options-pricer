@@ -61,6 +61,7 @@ endif()
 # per test registered with ctest.
 add_library(mm_lib STATIC
     mm/src/replay.cpp
+    mm/src/fill_model.cpp
 )
 target_include_directories(mm_lib PUBLIC mm/include)
 
@@ -69,4 +70,9 @@ if(BUILD_TESTS)
     target_include_directories(mm_test_replay PRIVATE tests)
     target_link_libraries(mm_test_replay PRIVATE mm_lib)
     add_test(NAME mm_test_replay COMMAND mm_test_replay)
+
+    add_executable(mm_test_fills mm/tests/test_fills.cpp)
+    target_include_directories(mm_test_fills PRIVATE tests)
+    target_link_libraries(mm_test_fills PRIVATE mm_lib)
+    add_test(NAME mm_test_fills COMMAND mm_test_fills)
 endif()

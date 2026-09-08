@@ -89,3 +89,58 @@ byte-for-bit reproducible from the committed `fetch_data.py` plus the
 hashes recorded in `MANIFEST.md` — re-running the command above reproduces
 `events.bin` with SHA-256 `0f399ddade73d05fda397810b5a696ad544cc68261a5d13932bb0cf4cca0d934`,
 exactly, every time.
+
+## Fill model
+
+The strategy is never actually resting in Binance's real book — it is a
+hypothetical order simulated entirely from public L1 (top-of-book) data —
+so `FillModel` (`mm/include/mm/fill_model.hpp`, `mm/src/fill_model.cpp`)
+has to *model* the strategy's position in the queue rather than observe
+it. **This is deliberately coarse, and the important design decision was
+making it coarse in a conservative direction rather than an optimistic
+one**:
+
+- A quote that joins the current touch is assumed to join at the **back**
+  of the observed queue — the worst position the data can justify, never a
+  more favorable one.
+- A quote priced worse than the current touch is treated as **unfillable**
+  until the market moves to meet it, even against a very large trade —
+  there is no depth data here to justify crediting a fill on a price level
+  this model cannot see. (This is also where the top-of-book-only scope
+  bites hardest: a real trade might well have walked through several price
+  levels and reached that order. This model will never credit that fill.)
+- When the observed size at the strategy's price shrinks between updates
+  with no trade to explain the gap, the excess is attributed to other
+  participants cancelling, and the strategy's queue position is decayed
+  **proportionally** with the observed queue (a standard queue-reactive
+  approximation — if the visible queue shrinks by 30%, the strategy's
+  position within it is also assumed to improve by 30%). This is a genuine
+  modeling assumption, not obviously conservative or optimistic on its
+  own, but it only ever *helps* a resting order (queue position can only
+  shrink, never grow, from decay) — it cannot manufacture a fill that
+  trade flow didn't justify.
+- When a trade does print through the strategy's price, the fill quantity
+  is `min(trade size after consuming the queue ahead, remaining quote
+  size)` — a partial fill can never exceed either the leftover trade size
+  or what the strategy actually still had resting.
+
+**Latency**: `FillModelConfig::latency_ms` (default `0`) is a first-class,
+swept parameter (Section 6), not a constant. A quote revision issued at
+event time `t` does not take effect until `t + latency_ms`; whatever was
+resting before stays live — and fillable — for that entire window. This is
+the one mechanism in this backtester that generates adverse selection: a
+strategy that reacted to information at time `t` is still quoting its
+*old* price against a market that has already moved, for exactly
+`latency_ms`. Internally, quote revisions queue in per-side FIFOs and take
+effect in the order they were issued as their individual effective times
+arrive (a resubmission identical to what's already live/pending is a
+no-op, so a strategy re-affirming an unchanged price doesn't lose queue
+priority every tick).
+
+See `mm/tests/test_fills.cpp` for the fill-model sanity tests: a quote
+strictly inside the spread fills against a trade printing through it; a
+quote outside the touch never fills, even against a trade far larger than
+its price would justify; the stale-quote-during-latency mechanic is
+exercised directly (a fill lands against a superseded price while its
+replacement is still in flight); and the proportional queue-decay and
+`min(...)` fill-size rules are checked with concrete numbers.
