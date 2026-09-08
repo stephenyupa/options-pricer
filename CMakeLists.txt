@@ -62,6 +62,7 @@ endif()
 add_library(mm_lib STATIC
     mm/src/replay.cpp
     mm/src/fill_model.cpp
+    mm/src/quoter.cpp
 )
 target_include_directories(mm_lib PUBLIC mm/include)
 
@@ -75,4 +76,9 @@ if(BUILD_TESTS)
     target_include_directories(mm_test_fills PRIVATE tests)
     target_link_libraries(mm_test_fills PRIVATE mm_lib)
     add_test(NAME mm_test_fills COMMAND mm_test_fills)
+
+    add_executable(mm_test_quoter mm/tests/test_quoter.cpp)
+    target_include_directories(mm_test_quoter PRIVATE tests)
+    target_link_libraries(mm_test_quoter PRIVATE mm_lib)
+    add_test(NAME mm_test_quoter COMMAND mm_test_quoter)
 endif()
