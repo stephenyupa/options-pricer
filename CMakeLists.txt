@@ -54,3 +54,19 @@ if(BUILD_TESTS)
     target_link_libraries(test_fd_pricer PRIVATE options_pricer)
     add_test(NAME test_fd_pricer COMMAND test_fd_pricer)
 endif()
+
+# mm: event-driven market-making backtester. Independent of options_pricer
+# (a different domain -- market microstructure, not derivatives pricing),
+# but built and tested the same way: one static library, one executable
+# per test registered with ctest.
+add_library(mm_lib STATIC
+    mm/src/replay.cpp
+)
+target_include_directories(mm_lib PUBLIC mm/include)
+
+if(BUILD_TESTS)
+    add_executable(mm_test_replay mm/tests/test_replay.cpp)
+    target_include_directories(mm_test_replay PRIVATE tests)
+    target_link_libraries(mm_test_replay PRIVATE mm_lib)
+    add_test(NAME mm_test_replay COMMAND mm_test_replay)
+endif()
