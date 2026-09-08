@@ -144,3 +144,97 @@ its price would justify; the stale-quote-during-latency mechanic is
 exercised directly (a fill lands against a superseded price while its
 replacement is still in flight); and the proportional queue-decay and
 `min(...)` fill-size rules are checked with concrete numbers.
+
+## Quoting policies
+
+Four policies (`mm/include/mm/quoter.hpp`, `mm/src/quoter.cpp`), each
+**strictly additive** on the one before it via a template-method pattern:
+`InventorySkewQuoter` exposes `reservation_price()` / `half_spread_delta()`
+/ `should_withdraw()` as virtual hooks, and each subclass overrides only
+the one piece it changes, calling the parent's implementation and adding
+to it rather than duplicating the quoting formula. Every numeric parameter
+lives in one `QuoterConfig` struct — no magic numbers in a policy body.
+
+1. **`SymmetricQuoter`** — the baseline every other policy is measured
+   against. Fixed half-spread around the mid, no inventory response:
+   `bid = mid - half_spread`, `ask = mid + half_spread`.
+
+2. **`InventorySkewQuoter`** (Avellaneda-Stoikov) — quotes symmetrically
+   around a reservation price `r` that skews away from mid in proportion
+   to inventory `q`, with a half-spread `delta` that widens with risk
+   aversion `gamma`, volatility, and time remaining, and narrows as the
+   market's own fill-intensity decay rate `kappa` increases:
+
+   ```
+   r     = mid - q * gamma * sigma^2 * (T - t)
+   delta = gamma * sigma^2 * (T - t) + (2 / gamma) * ln(1 + gamma / kappa)
+   bid = r - delta,  ask = r + delta
+   ```
+
+   `T` is `session_length_s` (the replay window's own duration) and `t` is
+   elapsed seconds since the first event this policy saw. **Estimation**:
+   - `sigma` is the realized volatility of the mid over a rolling
+     `sigma_window_s` window (default 30s), computed as the standard
+     realized-variance estimator — sum of squared price *differences*
+     (not log-returns; the formula above needs `sigma` in price units, not
+     fractional units) divided by the window's actual elapsed span — which
+     handles bookTicker's irregular tick spacing without assuming a fixed
+     `dt`. Falls back to `sigma_floor` before the window has enough data.
+   - `kappa` is the reciprocal of the rolling **median** trade-to-mid
+     distance over `kappa_window_s` (default 60s), treating that empirical
+     distance distribution as approximately exponential (the standard
+     fill-intensity-decay assumption) and using the median rather than the
+     mean as its location estimate. This matters: on this dataset the mean
+     trade distance (~$0.44) and the median (~$0.05) differ by almost 9x,
+     because a handful of large, aggressive prints that walk well past the
+     touch drag the mean out — using it would make `kappa` (and therefore
+     the quoted spread) far too wide. Both are simplifications of the full
+     log-linear intensity regression from the original literature.
+
+   **A note on the formula as specified**: the brief's formula names
+   `delta` the "optimal half-spread" directly (`bid = r - delta`,
+   `ask = r + delta`), whereas Avellaneda & Stoikov (2008)'s own paper
+   defines that same expression as the optimal *total* spread (ask − bid),
+   split symmetrically in half per side. This implementation follows the
+   brief literally, since that's also what `mm/julia/as_reference.jl`
+   independently reimplements for the Section 8 cross-check — but it's
+   worth knowing this quotes a full spread of `2*delta`, twice the
+   original paper's prescription for the same inputs, if you go compare
+   against the paper directly.
+
+3. **`ImbalanceTiltQuoter`** — adds a tilt to the reservation price:
+   `tilt = imbalance_weight * (bid_qty - ask_qty)/(bid_qty + ask_qty) +
+   trade_flow_weight * (signed trade volume) / (total trade volume)` over
+   a rolling `trade_flow_window_s` (default 5s), where signed volume is
+   `+qty` for buyer-initiated trades and `-qty` for seller-initiated ones.
+   Both ratios are naturally bounded in `[-1, 1]`. The intent, per the
+   brief: step away from the side that looks like it's about to run the
+   strategy over — heavy resting size on the bid, or a run of
+   buyer-initiated prints, both tilt quotes *up*, away from an ask that
+   looks like it's about to get lifted.
+
+4. **`VolGuardQuoter`** — adds spread widening,
+   `extra_half_spread = vol_widen_coeff * max(0, short_sigma -
+   baseline_sigma)`, comparing a short `vol_guard_window_s` (default 5s)
+   realized-vol estimate against the same 30s baseline `sigma` above, so
+   widening only kicks in on a genuine short-horizon spike, not the
+   ordinary background level. Past `vol_withdraw_threshold` (on
+   short-horizon sigma) or `intensity_withdraw_threshold` (trades/sec over
+   the same short window), it withdraws entirely (`QuoteAction.active =
+   false`) rather than quoting wider.
+
+**Defaults were calibrated from this dataset's own statistics** (computed
+directly from `events.bin`, not guessed): mean full spread ≈ $0.10, mean
+mid-to-mid realized sigma ≈ $0.91/√s, mean trade-to-mid distance ≈ $0.44
+but median ≈ $0.05, trade intensity ≈ 10.4/s. Sanity-run against the full
+30-minute file: `SymmetricQuoter` quotes a constant $0.05 half-spread;
+`InventorySkewQuoter` averages a $0.20 half-spread (min $0.10, max $1.53);
+`ImbalanceTiltQuoter` has an identical spread distribution (confirming the
+tilt only moves price, never width — the additive design working as
+intended) with different bid/ask levels; `VolGuardQuoter` widens to a
+$0.30 average and withdraws for about 7% of the session. None of the four
+ever produced a `NaN`/`Inf` quote across the full replay.
+
+Full quantitative comparison — fill rates, adverse-selection markouts, and
+the percentage improvement of each policy over the baseline — is Section
+6's ablation table, not hand-summarized here.
