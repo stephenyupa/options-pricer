@@ -6,3 +6,14 @@ build_debug/
 *.so
 julia/Manifest.toml
 julia/test/Manifest.toml
+
+# mm/: raw exchange archives and the derived event binary are large and
+# fully reproducible from mm/data/fetch_data.py + mm/data/MANIFEST.md
+# (which records the exact source file hashes) -- not committed.
+mm/data/raw/
+mm/data/events.bin
+mm/build*/
+mm/julia/*.dylib
+mm/julia/*.so
+mm/julia/Manifest.toml
+mm/julia/test/Manifest.toml
