@@ -7,105 +7,66 @@ cross-check pattern via a C-linkage shared library). It replays real
 exchange order book and trade data, quotes two-sided markets against it
 with a swappable policy, and measures adverse selection.
 
-This document is written incrementally as the module is built; see git
-history for the section-by-section build order. The final version covers
-the fill model's assumptions, the four quoting policies, how to reproduce
-the ablation and latency-sweep experiments, and an explicit statement of
-limitations.
+**This is a top-of-book (L1) simulation against replayed historical data
+with a modeled fill queue — not a live backtest, and not a full-depth
+one.** See "Limitations" at the end before reading anything here as
+stronger than it is.
 
-## Julia cross-check
+## Layout
 
-`mm/julia/as_reference.jl` cross-checks the Avellaneda-Stoikov reservation
-price and optimal half-spread against an independent Julia
-reimplementation, following the exact same pattern as the top-level
-`options-pricer/julia/` package: a C-linkage shim
-(`mm/julia/csrc/as_reference_c_api.cpp`, built by `mm/julia/csrc/build.sh`
-from the real `mm/src/quoter.cpp`, never a value re-derived by hand) that
-Julia `ccall`s directly.
+```
+mm/
+  include/mm/   event.hpp book.hpp replay.hpp quoter.hpp fill_model.hpp risk.hpp metrics.hpp
+  src/          replay.cpp fill_model.cpp quoter.cpp metrics.cpp main.cpp
+  data/         fetch_data.py, MANIFEST.md (committed), raw/ + events.bin (gitignored)
+  scripts/      run_ablation.py, run_latency_sweep.py
+  results/      ablation.csv/.png, latency_sweep.csv/.png (committed)
+  tests/        test_replay.cpp test_fills.cpp test_quoter.cpp test_invariants.cpp
+  julia/        as_reference.jl, csrc/ (C shim + build.sh)
+```
 
-Getting there required a small, honest refactor: the two closed forms
-were originally inlined inside `InventorySkewQuoter::reservation_price()`
-and `half_spread_delta()`, mixed in with the rolling-window `sigma`/
-`kappa` estimation those methods also do — there was nothing pure and
-stateless to hand a C API. They're now pulled out as free functions,
-`mm::as_reservation_price` and `mm::as_optimal_half_spread`
-(`quoter.hpp`/`quoter.cpp`), which those two methods call with their own
-estimated `sigma`/`kappa` — same production code path, same result,
-verified by the full test suite still passing unchanged after the
-refactor — but now something a C API can expose on its own.
+`scripts/`, `results/`, and `julia/csrc/` aren't in the brief's literal
+file list, but there was nowhere else for experiment-orchestration
+scripts, their committed output, and the Julia cross-check's C shim to
+live without inventing something — same reasoning as `replay.hpp` in
+Section 2 (documented in that commit): follow the existing repo's
+one-header-per-`.cpp` and one-shim-per-cross-check conventions rather
+than restructuring anything.
 
-Run with `julia mm/julia/as_reference.jl` (no `Project.toml`/package setup
-needed — this is two closed-form scalar functions, not a module worth
-publishing, so it's a single self-contained script using only Julia's
-`Test` and `Libdl` stdlibs). It checks a grid over exactly what the brief
-names — `gamma` (3 values), `sigma` (4), `kappa` (4), inventory (5), and
-time remaining (5), `mid` fixed at this dataset's own mean price since it
-only enters as a simple additive offset — 1,200 grid points, both
-formulas each, agreeing with the C++ implementation to `atol=1e-9` /
-`rtol=1e-12`. Actual run: **2400/2400 checks passed**.
+## Building and reproducing everything
 
-## Testing
+```sh
+# 1. Fetch data (see "Data" below for exactly what this pulls)
+python3 mm/data/fetch_data.py
 
-`mm/tests/` registers with the same `ctest` suite as the rest of this
-repo: `mm_test_replay`, `mm_test_fills`, `mm_test_quoter`,
-`mm_test_invariants`.
+# 2. Build (same CMake build as the rest of the repo -- mm/ adds its own
+#    targets to the existing root CMakeLists.txt, nothing separate)
+mkdir -p build && cd build
+cmake .. -DCMAKE_BUILD_TYPE=Release && cmake --build . -j
 
-- `test_replay.cpp` (Section 2) — the no-lookahead guarantee, both a
-  compile-time proof (`static_assert(!std::is_constructible<MarketView,
-  ...>)`) and the runtime backstop (a corrupted, non-monotonic stream
-  makes `Replay::run` throw); determinism of the bare replay loop; and a
-  `CheatingQuoter` that demonstrates the realistic out-of-band attack
-  surface this harness does not claim to close, while confirming the
-  sanctioned `(view, event)` parameters never themselves leak it.
-- `test_fills.cpp` (Section 3) — a quote strictly inside the spread fills
-  against a trade printing through it; a quote outside the touch never
-  fills, even against a trade far larger than its price would justify;
-  the latency stale-quote mechanic; proportional queue decay and the
-  `min(...)` fill-size rule.
-- `test_quoter.cpp` (Section 4) — each policy's core behavior in
-  isolation: `SymmetricQuoter` ignores inventory; `InventorySkewQuoter`
-  skews symmetrically in inventory sign; `ImbalanceTiltQuoter`'s tilt
-  magnitude matches `imbalance_weight * imbalance` exactly and reacts to
-  signed trade flow; `VolGuardQuoter` widens under a synthetic
-  short-horizon vol spike and withdraws past threshold.
-- `test_invariants.cpp` (Section 7) — the full-backtest-level checks:
-  determinism (`run_backtest` twice over identical input is bit-identical
-  in P&L, every individual fill, and final inventory); no-lookahead at
-  the `run_backtest` level (a corrupted stream still fails loudly, not
-  just at the bare `Replay` level already covered above); the inventory
-  limit never breached across a full replay at five different latencies;
-  the P&L identity (components sum to `total()`, cross-checked against
-  independently-tracked `cash + inventory*mid`); and accounting
-  conservation at several event-boundary checkpoints throughout a replay,
-  not just at the final one.
+# 3. Run the mm test suite (part of the full ctest run)
+ctest --output-on-failure
 
-  These run against a small synthetic session generated in the test file
-  itself (deterministic by construction — a closed-form function of the
-  loop index, no RNG or seed anywhere), **not** `mm/data/events.bin`:
-  that file is gitignored and only exists after running `fetch_data.py`
-  against live network data, so `ctest` must never depend on it to pass
-  in a fresh checkout. If `mm/data/events.bin` happens to be present, an
-  additional block re-affirms determinism and the inventory limit against
-  the real 246,198-event file too — not required for the test to pass,
-  just extra confirmation when available.
+# 4. Reproduce the ablation table and latency sweep (from the repo root)
+cd ..
+python3 mm/scripts/run_ablation.py
+python3 mm/scripts/run_latency_sweep.py
 
-  Getting the synthetic session's own quoter competitive enough to
-  produce fills at all took an iteration worth recording: a
-  constant-width synthetic book, at any `QuoterConfig` tried, produced
-  **zero** `InventorySkewQuoter` fills. The reason is a real property of
-  the calibration, not a bug in the test: this session's synthetic trades
-  always print exactly at the book's own touch, and `kappa` is estimated
-  from the median of exactly those distances (see "Quoting policies"
-  above) — so `2/kappa` (the intensity-independent half of the AS
-  half-spread formula) converges to roughly *twice* the book's own
-  half-spread, structurally, regardless of `gamma`. A constant-width book
-  can never be competitive with that; a book with occasional
-  wider-than-usual bursts (added to the synthetic generator, mirroring
-  the real dataset's own spread ranging up to 32x its minimum) gives the
-  policy genuine windows where its calibrated half-spread fits inside a
-  temporarily-widened touch. This is the same dynamic visible in the
-  ablation table above, where every non-baseline policy's calibrated
-  half-spread also exceeds the *typical* real market spread.
+# 5. Cross-check the Avellaneda-Stoikov closed forms in Julia
+julia mm/julia/as_reference.jl
+```
+
+One backtest at a time, directly:
+
+```sh
+./build/mm_backtester --events mm/data/events.bin --policy vol_guard --latency-ms 5
+```
+
+**Every number anywhere in this document — every table, every figure in
+`mm/results/` — comes from running one of these commands.** None are
+hand-entered; `mm/scripts/run_ablation.py` and `run_latency_sweep.py`
+shell out to `mm_backtester --csv` and only aggregate/plot its own
+output, never recomputing a metric.
 
 ## Data
 
@@ -148,9 +109,9 @@ python3 mm/data/fetch_data.py --symbol BTCUSDT --date 2023-05-16 \
 archive at all; that day's collection itself only starts mid-day (about
 11:49:47 UTC), so the window starts at 12:00:00 UTC to stay safely inside
 the covered range. 30 minutes was chosen to keep the committed replay and
-experiments (Section 6) fast to regenerate while still containing enough
-volume to be meaningful — 227,443 quote updates and 18,755 trades in this
-particular window.
+experiments fast to regenerate while still containing enough volume to be
+meaningful — 227,443 quote updates and 18,755 trades in this particular
+window.
 
 **Normalization**: both streams are parsed, restricted to the requested
 window, tagged with a nanosecond timestamp (`transaction_time` in ms × 1e6),
@@ -165,7 +126,7 @@ this window), the fixed convention is quote-before-trade, applied
 uniformly. After sorting, a fresh monotonic `seq` field (0..N-1) is
 assigned in that final order, and the loader asserts timestamps are
 non-decreasing before writing the file — and the C++ replay engine
-asserts it again on load (Section 2).
+asserts it again on load.
 
 **Binary format** (`mm/data/events.bin`, not committed — see below): a
 64-byte header (`MMEVENT1` magic, symbol, market, window start/end in ns,
@@ -175,7 +136,7 @@ event count) followed by fixed 72-byte records (`ts_ns`, `seq`, `etype`,
 and zero the last two, trade events the reverse). The exact layout is
 defined once, as the `RECORD_STRUCT`/`HEADER_STRUCT` `struct.Struct`
 formats in `fetch_data.py`, and mirrored by a `#pragma pack(1)` struct with
-a `static_assert` on its size in the C++ reader — see Section 2.
+a `static_assert` on its size in the C++ reader (`mm/src/replay.cpp`).
 
 **Not committed**: `mm/data/raw/*.zip` (the source archives, ~68 MB) and
 `mm/data/events.bin` (~17.7 MB) are gitignored. They are fully and
@@ -183,6 +144,29 @@ byte-for-bit reproducible from the committed `fetch_data.py` plus the
 hashes recorded in `MANIFEST.md` — re-running the command above reproduces
 `events.bin` with SHA-256 `0f399ddade73d05fda397810b5a696ad544cc68261a5d13932bb0cf4cca0d934`,
 exactly, every time.
+
+## Replay engine and the no-lookahead guarantee
+
+`mm/include/mm/replay.hpp` + `mm/src/replay.cpp` drive a single-pass loop
+over the event stream. The **no-lookahead guarantee** — a strategy can
+never observe an event timestamped later than the current clock — is
+enforced structurally, not by convention: `MarketView` (what a `Quoter`
+actually receives) is a plain value type, a timestamp plus a small POD
+book snapshot, with a **private constructor** and `friend class Replay`,
+so strategy code has no reachable handle to the underlying event vector
+and no way to construct a view with a fabricated future timestamp — proven
+in `test_replay.cpp` via `static_assert(!std::is_constructible<MarketView,
+...>)`. `Replay::run` additionally throws if it ever encounters a
+non-monotonic timestamp, so a corrupted or hand-edited input fails loudly
+rather than silently. `test_replay.cpp` also includes a `CheatingQuoter`
+that holds its own out-of-band reference to the full event vector (the
+realistic attack this harness does not claim to prevent — no C++ type
+system stops arbitrary independent I/O) and confirms that even so, the
+sanctioned `(view, event)` parameters it receives never themselves carry
+future information.
+
+The engine is deterministic: the same events and the same quoter always
+produce the same sequence of calls and returned quotes.
 
 ## Fill model
 
@@ -219,17 +203,17 @@ one**:
   or what the strategy actually still had resting.
 
 **Latency**: `FillModelConfig::latency_ms` (default `0`) is a first-class,
-swept parameter (Section 6), not a constant. A quote revision issued at
-event time `t` does not take effect until `t + latency_ms`; whatever was
-resting before stays live — and fillable — for that entire window. This is
-the one mechanism in this backtester that generates adverse selection: a
-strategy that reacted to information at time `t` is still quoting its
-*old* price against a market that has already moved, for exactly
-`latency_ms`. Internally, quote revisions queue in per-side FIFOs and take
-effect in the order they were issued as their individual effective times
-arrive (a resubmission identical to what's already live/pending is a
-no-op, so a strategy re-affirming an unchanged price doesn't lose queue
-priority every tick).
+swept parameter, not a constant. A quote revision issued at event time `t`
+does not take effect until `t + latency_ms`; whatever was resting before
+stays live — and fillable — for that entire window. This is the one
+mechanism in this backtester that generates adverse selection: a strategy
+that reacted to information at time `t` is still quoting its *old* price
+against a market that has already moved, for exactly `latency_ms`.
+Internally, quote revisions queue in per-side FIFOs and take effect in the
+order they were issued as their individual effective times arrive (a
+resubmission identical to what's already live/pending is a no-op, so a
+strategy re-affirming an unchanged price doesn't lose queue priority every
+tick).
 
 See `mm/tests/test_fills.cpp` for the fill-model sanity tests: a quote
 strictly inside the spread fills against a trade printing through it; a
@@ -266,7 +250,10 @@ lives in one `QuoterConfig` struct — no magic numbers in a policy body.
    ```
 
    `T` is `session_length_s` (the replay window's own duration) and `t` is
-   elapsed seconds since the first event this policy saw. **Estimation**:
+   elapsed seconds since the first event this policy saw. Both closed
+   forms are pure, stateless free functions —
+   `mm::as_reservation_price`/`mm::as_optimal_half_spread` — so they can be
+   (and are) exposed unchanged to the Julia cross-check below. **Estimation**:
    - `sigma` is the realized volatility of the mid over a rolling
      `sigma_window_s` window (default 30s), computed as the standard
      realized-variance estimator — sum of squared price *differences*
@@ -291,10 +278,10 @@ lives in one `QuoterConfig` struct — no magic numbers in a policy body.
    defines that same expression as the optimal *total* spread (ask − bid),
    split symmetrically in half per side. This implementation follows the
    brief literally, since that's also what `mm/julia/as_reference.jl`
-   independently reimplements for the Section 8 cross-check — but it's
-   worth knowing this quotes a full spread of `2*delta`, twice the
-   original paper's prescription for the same inputs, if you go compare
-   against the paper directly.
+   independently reimplements for the cross-check — but it's worth knowing
+   this quotes a full spread of `2*delta`, twice the original paper's
+   prescription for the same inputs, if you go compare against the paper
+   directly.
 
 3. **`ImbalanceTiltQuoter`** — adds a tilt to the reservation price:
    `tilt = imbalance_weight * (bid_qty - ask_qty)/(bid_qty + ask_qty) +
@@ -329,9 +316,13 @@ intended) with different bid/ask levels; `VolGuardQuoter` widens to a
 $0.30 average and withdraws for about 7% of the session. None of the four
 ever produced a `NaN`/`Inf` quote across the full replay.
 
-Full quantitative comparison — fill rates, adverse-selection markouts, and
-the percentage improvement of each policy over the baseline — is Section
-6's ablation table, not hand-summarized here.
+`test_quoter.cpp` checks each policy's core behavior in isolation:
+`SymmetricQuoter` ignores inventory; `InventorySkewQuoter` skews
+symmetrically in inventory sign; `ImbalanceTiltQuoter`'s tilt magnitude
+matches `imbalance_weight * imbalance` exactly and reacts to signed trade
+flow too; `VolGuardQuoter` widens under a synthetic short-horizon vol
+spike (vs. its own `ImbalanceTiltQuoter` base, which does not) and
+withdraws once the spike crosses threshold.
 
 ## Risk
 
@@ -364,16 +355,16 @@ together rather than either alone:
    — which uses the *true* inventory at the instant of the fill, not a
    stale submission-time estimate, and so cannot be fooled by any amount
    of latency — brought peak inventory back to exactly `0.05` at both
-   latencies, with zero breaches. `mm/tests/test_invariants.cpp` (Section
-   7) asserts this holds across the full replay at every latency in the
-   sweep, not just the two spot-checked here.
+   latencies, with zero breaches. `mm/tests/test_invariants.cpp` asserts
+   this holds across the full replay at every latency in the sweep, not
+   just the two spot-checked here.
 
 **End-of-session flatten**: `flatten_at_mid(inventory, mid, ts_ns)`
 returns a synthetic closing `Fill` — a buy if short, a sell if long, sized
 to exactly zero out the remaining position — priced at the prevailing mid
 rather than resting passively for a fill that the session has run out of
 time to wait for. It flows through the exact same P&L accounting as any
-other fill (Section 6): the cost of flattening is booked, never hidden.
+other fill: the cost of flattening is booked, never hidden.
 
 ## Metrics
 
@@ -390,10 +381,10 @@ scripts (below) shell out to it repeatedly and never recompute a metric
 themselves.
 
 **P&L decomposition** — three components that sum to total P&L *exactly*,
-by construction, not approximately (`mm/tests/test_invariants.cpp` checks
-this to machine precision). For fill `i` with signed quantity `q_i`
-(+buy/−sell), execution price `p_i`, the contemporaneous mid `m_i`, and
-the mid at a fixed markout horizon `h_i` (5s, clamped to session end):
+by construction, not approximately (`test_invariants.cpp` checks this to
+machine precision). For fill `i` with signed quantity `q_i` (+buy/−sell),
+execution price `p_i`, the contemporaneous mid `m_i`, and the mid at a
+fixed markout horizon `h_i` (5s, clamped to session end):
 
 ```
 spread_capture_i    = -q_i * (p_i - m_i)          // edge earned at execution
@@ -403,13 +394,13 @@ inventory_mtm_i      =  q_i * (M - h_i)             // P&L from 5s-after to sess
 
 These three telescope to `q_i * (M - p_i)` — precisely fill `i`'s true
 contribution to total mark-to-market P&L (`cash + inventory*M`) — for any
-horizon, so the identity isn't a property of the specific 5s choice.
-5s was picked as the "official" decomposition horizon because it's the
+horizon, so the identity isn't a property of the specific 5s choice. 5s
+was picked as the "official" decomposition horizon because it's the
 middle of the three markout horizons below, not because it's special.
 
 **Markout curves**: for every genuine fill (the end-of-session flatten is
-excluded — it is a forced unwind at the terminal mid, not a market
-event to be adversely selected against, and would just add a
+excluded — it is a forced unwind at the terminal mid, not a market event
+to be adversely selected against, and would just add a
 mechanically-always-zero data point), the same markout formula
 (`signed_qty * (mid_at_horizon - mid_at_fill)`) is computed at +1s, +5s,
 and +30s, and reported as mean/median/stdev, split by side (buy/sell) and
@@ -465,8 +456,8 @@ adverse selection, and it does that cleanly and monotonically; it is not
 evidence any of these four, as configured, is a strategy that should be
 traded. A tighter default half-spread would very likely flip several of
 these to profitable — that experiment is future work, not run here,
-because changing `half_spread` isn't what Section 6 asked this experiment
-to isolate.
+because changing `half_spread` isn't what this experiment was built to
+isolate.
 
 ### Latency sweep: best policy at 0/1/5/25/100ms
 
@@ -502,3 +493,131 @@ matters in traditional HFT queue priority and in on-chain MEV races alike:
 being slow to react doesn't just mean missing opportunities, it means
 actively being the counterparty of last resort to everyone who reacted
 first.
+
+## Julia cross-check
+
+`mm/julia/as_reference.jl` cross-checks the Avellaneda-Stoikov reservation
+price and optimal half-spread against an independent Julia
+reimplementation, following the exact same pattern as the top-level
+`options-pricer/julia/` package: a C-linkage shim
+(`mm/julia/csrc/as_reference_c_api.cpp`, built by `mm/julia/csrc/build.sh`
+from the real `mm/src/quoter.cpp`, never a value re-derived by hand) that
+Julia `ccall`s directly.
+
+Getting there required a small, honest refactor: the two closed forms
+were originally inlined inside `InventorySkewQuoter::reservation_price()`
+and `half_spread_delta()`, mixed in with the rolling-window `sigma`/
+`kappa` estimation those methods also do — there was nothing pure and
+stateless to hand a C API. They're now pulled out as free functions,
+`mm::as_reservation_price` and `mm::as_optimal_half_spread`
+(`quoter.hpp`/`quoter.cpp`), which those two methods call with their own
+estimated `sigma`/`kappa` — same production code path, same result,
+verified by the full test suite still passing unchanged after the
+refactor — but now something a C API can expose on its own.
+
+Run with `julia mm/julia/as_reference.jl` (no `Project.toml`/package setup
+needed — this is two closed-form scalar functions, not a module worth
+publishing, so it's a single self-contained script using only Julia's
+`Test` and `Libdl` stdlibs). It checks a grid over exactly what the brief
+names — `gamma` (3 values), `sigma` (4), `kappa` (4), inventory (5), and
+time remaining (5), `mid` fixed at this dataset's own mean price since it
+only enters as a simple additive offset — 1,200 grid points, both
+formulas each, agreeing with the C++ implementation to `atol=1e-9` /
+`rtol=1e-12`. Actual run: **2400/2400 checks passed**.
+
+## Testing
+
+`mm/tests/` registers with the same `ctest` suite as the rest of this
+repo: `mm_test_replay`, `mm_test_fills`, `mm_test_quoter`,
+`mm_test_invariants`. The first three are covered above, alongside the
+component they test. `mm_test_invariants` (`test_invariants.cpp`) covers
+what's specifically full-backtest-level, not covered by driving `Quoter`/
+`FillModel` in isolation:
+
+- **Determinism**: `run_backtest` twice over identical input is
+  bit-identical in P&L (all three components), every individual fill, and
+  final inventory.
+- **No-lookahead**, at the `run_backtest` level (the bare-`Replay`-level
+  compile-time and runtime checks are in `test_replay.cpp`, above): a
+  corrupted, non-monotonic event stream still fails loudly, not silently.
+- **Inventory limit** never breached across a full replay, at five
+  different latencies (0/1/5/25/100ms).
+- **P&L identity**: the three components sum to `total()`, cross-checked
+  against independently-tracked `cash + inventory*mid` (not just a
+  tautology check of the `total()` method itself).
+- **Accounting conservation** at several event-boundary checkpoints
+  throughout a replay (not just the final one): `cash + inventory*mid`
+  equals `compute_pnl_breakdown(...).total()` evaluated as of that
+  checkpoint.
+
+These run against a small synthetic session generated in the test file
+itself (deterministic by construction — a closed-form function of the
+loop index, no RNG or seed anywhere), **not** `mm/data/events.bin`: that
+file is gitignored and only exists after running `fetch_data.py` against
+live network data, so `ctest` must never depend on it to pass in a fresh
+checkout. If `mm/data/events.bin` happens to be present, an additional
+block re-affirms determinism and the inventory limit against the real
+246,198-event file too — not required for the test to pass, just extra
+confirmation when available.
+
+Getting the synthetic session's own quoter competitive enough to produce
+fills at all took an iteration worth recording: a constant-width synthetic
+book, at any `QuoterConfig` tried, produced **zero**
+`InventorySkewQuoter` fills. The reason is a real property of the
+calibration, not a bug in the test: this session's synthetic trades always
+print exactly at the book's own touch, and `kappa` is estimated from the
+median of exactly those distances — so `2/kappa` (the
+intensity-independent half of the AS half-spread formula) converges to
+roughly *twice* the book's own half-spread, structurally, regardless of
+`gamma`. A constant-width book can never be competitive with that; a book
+with occasional wider-than-usual bursts (added to the synthetic
+generator, mirroring the real dataset's own spread ranging up to 32x its
+minimum) gives the policy genuine windows where its calibrated
+half-spread fits inside a temporarily-widened touch. This is the same
+dynamic visible in the ablation table above, where every non-baseline
+policy's calibrated half-spread also exceeds the *typical* real market
+spread.
+
+## Limitations
+
+Read this section before trusting any number above further than it
+deserves.
+
+- **This is a top-of-book (L1) simulation, not a full-depth one.** The
+  only market data is best bid/ask price and size. There is no visibility
+  into anything behind the touch, so a quote priced away from the current
+  best is modeled as unfillable regardless of how much size might
+  actually sit behind it in the real book (see "Fill model" — this is a
+  deliberately conservative simplification, not an oversight).
+- **The fill model is a queue-position estimate, not an observation.**
+  The strategy is never actually in Binance's order book; `FillModel`
+  infers a plausible, conservatively-biased queue position from public L1
+  data. It is coarse by construction, and the coarseness is documented
+  fill-model-note by fill-model-note above, not hidden in the aggregate
+  numbers.
+- **This is a replay of historical data, not a live backtest.** The
+  strategy has zero market impact in this simulation: nothing it does
+  changes what the real exchange actually printed. A live version of any
+  of these policies would itself become part of the order flow it's
+  reacting to (its own resting size would appear in `bid_qty`/`ask_qty`
+  to *other* participants, and its own fills would be part of the trade
+  tape everyone else sees) — an effect this backtest cannot capture at
+  any size, let alone size large enough to matter.
+- **One symbol, one 30-minute window, one date.** All results here are
+  specific to `BTCUSDT` perpetual futures on 2023-05-16, 12:00–12:30 UTC.
+  Nothing here claims to generalize to other symbols, regimes, or session
+  lengths — `fetch_data.py` and every downstream script take the window
+  as a parameter precisely so a different one can be tried, not because
+  this one is asserted to be representative.
+- **The four policies, at their calibrated defaults, mostly lose money on
+  this window** (see "Ablation" above) — not because the additive
+  mechanisms don't work (they do, monotonically, exactly as designed),
+  but because `kappa`'s honest calibration from real trade-to-mid
+  distances produces a wider baseline spread than this particular
+  hyper-liquid market's own touch. That's reported as it is, not tuned
+  away.
+- **No transaction costs, no funding rate** (this is a perpetual future),
+  no partial-book depth for the flatten trade, and no tick-size rounding
+  on quoted prices. All would matter for anything beyond isolating the
+  specific mechanisms (queue position, latency, inventory skew) this
+  module was built to measure.
