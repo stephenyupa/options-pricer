@@ -13,6 +13,69 @@ the fill model's assumptions, the four quoting policies, how to reproduce
 the ablation and latency-sweep experiments, and an explicit statement of
 limitations.
 
+## Testing
+
+`mm/tests/` registers with the same `ctest` suite as the rest of this
+repo: `mm_test_replay`, `mm_test_fills`, `mm_test_quoter`,
+`mm_test_invariants`.
+
+- `test_replay.cpp` (Section 2) — the no-lookahead guarantee, both a
+  compile-time proof (`static_assert(!std::is_constructible<MarketView,
+  ...>)`) and the runtime backstop (a corrupted, non-monotonic stream
+  makes `Replay::run` throw); determinism of the bare replay loop; and a
+  `CheatingQuoter` that demonstrates the realistic out-of-band attack
+  surface this harness does not claim to close, while confirming the
+  sanctioned `(view, event)` parameters never themselves leak it.
+- `test_fills.cpp` (Section 3) — a quote strictly inside the spread fills
+  against a trade printing through it; a quote outside the touch never
+  fills, even against a trade far larger than its price would justify;
+  the latency stale-quote mechanic; proportional queue decay and the
+  `min(...)` fill-size rule.
+- `test_quoter.cpp` (Section 4) — each policy's core behavior in
+  isolation: `SymmetricQuoter` ignores inventory; `InventorySkewQuoter`
+  skews symmetrically in inventory sign; `ImbalanceTiltQuoter`'s tilt
+  magnitude matches `imbalance_weight * imbalance` exactly and reacts to
+  signed trade flow; `VolGuardQuoter` widens under a synthetic
+  short-horizon vol spike and withdraws past threshold.
+- `test_invariants.cpp` (Section 7) — the full-backtest-level checks:
+  determinism (`run_backtest` twice over identical input is bit-identical
+  in P&L, every individual fill, and final inventory); no-lookahead at
+  the `run_backtest` level (a corrupted stream still fails loudly, not
+  just at the bare `Replay` level already covered above); the inventory
+  limit never breached across a full replay at five different latencies;
+  the P&L identity (components sum to `total()`, cross-checked against
+  independently-tracked `cash + inventory*mid`); and accounting
+  conservation at several event-boundary checkpoints throughout a replay,
+  not just at the final one.
+
+  These run against a small synthetic session generated in the test file
+  itself (deterministic by construction — a closed-form function of the
+  loop index, no RNG or seed anywhere), **not** `mm/data/events.bin`:
+  that file is gitignored and only exists after running `fetch_data.py`
+  against live network data, so `ctest` must never depend on it to pass
+  in a fresh checkout. If `mm/data/events.bin` happens to be present, an
+  additional block re-affirms determinism and the inventory limit against
+  the real 246,198-event file too — not required for the test to pass,
+  just extra confirmation when available.
+
+  Getting the synthetic session's own quoter competitive enough to
+  produce fills at all took an iteration worth recording: a
+  constant-width synthetic book, at any `QuoterConfig` tried, produced
+  **zero** `InventorySkewQuoter` fills. The reason is a real property of
+  the calibration, not a bug in the test: this session's synthetic trades
+  always print exactly at the book's own touch, and `kappa` is estimated
+  from the median of exactly those distances (see "Quoting policies"
+  above) — so `2/kappa` (the intensity-independent half of the AS
+  half-spread formula) converges to roughly *twice* the book's own
+  half-spread, structurally, regardless of `gamma`. A constant-width book
+  can never be competitive with that; a book with occasional
+  wider-than-usual bursts (added to the synthetic generator, mirroring
+  the real dataset's own spread ranging up to 32x its minimum) gives the
+  policy genuine windows where its calibrated half-spread fits inside a
+  temporarily-widened touch. This is the same dynamic visible in the
+  ablation table above, where every non-baseline policy's calibrated
+  half-spread also exceeds the *typical* real market spread.
+
 ## Data
 
 Market data comes from [Binance Data Vision](https://data.binance.vision),

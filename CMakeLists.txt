@@ -85,4 +85,10 @@ if(BUILD_TESTS)
     target_include_directories(mm_test_quoter PRIVATE tests)
     target_link_libraries(mm_test_quoter PRIVATE mm_lib)
     add_test(NAME mm_test_quoter COMMAND mm_test_quoter)
+
+    add_executable(mm_test_invariants mm/tests/test_invariants.cpp)
+    target_include_directories(mm_test_invariants PRIVATE tests)
+    target_link_libraries(mm_test_invariants PRIVATE mm_lib)
+    add_test(NAME mm_test_invariants COMMAND mm_test_invariants
+             WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
 endif()
