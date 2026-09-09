@@ -13,6 +13,37 @@ the fill model's assumptions, the four quoting policies, how to reproduce
 the ablation and latency-sweep experiments, and an explicit statement of
 limitations.
 
+## Julia cross-check
+
+`mm/julia/as_reference.jl` cross-checks the Avellaneda-Stoikov reservation
+price and optimal half-spread against an independent Julia
+reimplementation, following the exact same pattern as the top-level
+`options-pricer/julia/` package: a C-linkage shim
+(`mm/julia/csrc/as_reference_c_api.cpp`, built by `mm/julia/csrc/build.sh`
+from the real `mm/src/quoter.cpp`, never a value re-derived by hand) that
+Julia `ccall`s directly.
+
+Getting there required a small, honest refactor: the two closed forms
+were originally inlined inside `InventorySkewQuoter::reservation_price()`
+and `half_spread_delta()`, mixed in with the rolling-window `sigma`/
+`kappa` estimation those methods also do — there was nothing pure and
+stateless to hand a C API. They're now pulled out as free functions,
+`mm::as_reservation_price` and `mm::as_optimal_half_spread`
+(`quoter.hpp`/`quoter.cpp`), which those two methods call with their own
+estimated `sigma`/`kappa` — same production code path, same result,
+verified by the full test suite still passing unchanged after the
+refactor — but now something a C API can expose on its own.
+
+Run with `julia mm/julia/as_reference.jl` (no `Project.toml`/package setup
+needed — this is two closed-form scalar functions, not a module worth
+publishing, so it's a single self-contained script using only Julia's
+`Test` and `Libdl` stdlibs). It checks a grid over exactly what the brief
+names — `gamma` (3 values), `sigma` (4), `kappa` (4), inventory (5), and
+time remaining (5), `mid` fixed at this dataset's own mean price since it
+only enters as a simple additive offset — 1,200 grid points, both
+formulas each, agreeing with the C++ implementation to `atol=1e-9` /
+`rtol=1e-12`. Actual run: **2400/2400 checks passed**.
+
 ## Testing
 
 `mm/tests/` registers with the same `ctest` suite as the rest of this
