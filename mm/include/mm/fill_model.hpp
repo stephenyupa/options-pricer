@@ -27,6 +27,7 @@ struct Fill {
     double px = 0.0;
     double qty = 0.0;
     double mid_at_fill = 0.0;
+    double time_in_queue_s = 0.0; // seconds between this side becoming active and this fill
 };
 
 // Simulates whether and how much of a resting quote executes, given only
@@ -80,6 +81,7 @@ public:
         double queue_ahead = 0.0;
         double last_observed_qty = 0.0;
         bool at_touch = false;
+        std::int64_t activated_ts_ns = 0; // when this resting order became live
     };
     const Side& bid() const noexcept { return bid_; }
     const Side& ask() const noexcept { return ask_; }

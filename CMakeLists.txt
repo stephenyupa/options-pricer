@@ -63,8 +63,12 @@ add_library(mm_lib STATIC
     mm/src/replay.cpp
     mm/src/fill_model.cpp
     mm/src/quoter.cpp
+    mm/src/metrics.cpp
 )
 target_include_directories(mm_lib PUBLIC mm/include)
+
+add_executable(mm_backtester mm/src/main.cpp)
+target_link_libraries(mm_backtester PRIVATE mm_lib)
 
 if(BUILD_TESTS)
     add_executable(mm_test_replay mm/tests/test_replay.cpp)
