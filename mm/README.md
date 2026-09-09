@@ -238,3 +238,45 @@ ever produced a `NaN`/`Inf` quote across the full replay.
 Full quantitative comparison — fill rates, adverse-selection markouts, and
 the percentage improvement of each policy over the baseline — is Section
 6's ablation table, not hand-summarized here.
+
+## Risk
+
+`mm/include/mm/risk.hpp` (header-only) enforces a hard maximum absolute
+inventory, `RiskConfig::max_abs_inventory`, via two mechanisms that work
+together rather than either alone:
+
+1. **`RiskManagedQuoter`** wraps any of the four policies and clamps each
+   side's quoted quantity at submission time so that, in isolation, no
+   single resulting fill could push `|inventory|` past the limit. At the
+   limit this naturally collapses to one-sided quoting in the
+   position-reducing direction — the increasing side's safe quantity
+   clamps to exactly zero — which is what makes the required behavior
+   ("quotes one-sided only... in the direction that reduces position")
+   observable in the quotes themselves, not just in the fill bookkeeping.
+
+2. **`clamp_fill_to_limit`** is the actual, unconditional enforcement
+   point, applied by the driver at the moment a fill is about to be
+   applied to the running true inventory. **This turned out to be
+   necessary, not redundant**: submission-time clamping alone is
+   insufficient once quote latency is greater than zero. A quote is sized
+   against inventory as it stood at submission time, but does not take
+   effect until `latency_ms` later, and can remain the live resting order
+   for a while after that — during which fills on *other*, independently
+   resting orders can move inventory further before this one is replaced.
+   An ad hoc integration run surfaced exactly this: with `latency_ms=25`
+   and a 1-`order_qty` submission-time safety margin, peak inventory
+   reached `0.064` against a configured cap of `0.05`; at `latency_ms=100`
+   it reached `0.101` — roughly double the cap. Adding the fill-time clamp
+   — which uses the *true* inventory at the instant of the fill, not a
+   stale submission-time estimate, and so cannot be fooled by any amount
+   of latency — brought peak inventory back to exactly `0.05` at both
+   latencies, with zero breaches. `mm/tests/test_invariants.cpp` (Section
+   7) asserts this holds across the full replay at every latency in the
+   sweep, not just the two spot-checked here.
+
+**End-of-session flatten**: `flatten_at_mid(inventory, mid, ts_ns)`
+returns a synthetic closing `Fill` — a buy if short, a sell if long, sized
+to exactly zero out the remaining position — priced at the prevailing mid
+rather than resting passively for a fill that the session has run out of
+time to wait for. It flows through the exact same P&L accounting as any
+other fill (Section 6): the cost of flattening is booked, never hidden.
