@@ -10,6 +10,19 @@
 
 namespace mm {
 
+// The two Avellaneda-Stoikov closed forms, as pure, stateless functions of
+// exactly the inputs the brief names (mid/inventory/gamma/sigma/kappa/time
+// remaining) -- extracted out of InventorySkewQuoter's reservation_price()
+// and half_spread_delta() (which call these with their own rolling-window
+// sigma/kappa estimates) specifically so they can be exposed unchanged
+// through the C-linkage shim in mm/julia/csrc and cross-checked against an
+// independent Julia reimplementation in mm/julia/as_reference.jl (Section
+// 8) -- the same production code path, not a value re-derived by hand.
+double as_reservation_price(double mid, double inventory, double gamma, double sigma,
+                             double time_remaining_s) noexcept;
+double as_optimal_half_spread(double gamma, double sigma, double kappa,
+                               double time_remaining_s) noexcept;
+
 // Every numeric knob used by any of the four policies below lives here --
 // no magic numbers in the policy bodies themselves. Each policy only reads
 // the subset relevant to it; see mm/README.md "Quoting policies" for how

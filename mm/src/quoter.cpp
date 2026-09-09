@@ -7,6 +7,23 @@
 namespace mm {
 
 // ---------------------------------------------------------------------
+// Avellaneda-Stoikov closed forms (see quoter.hpp for why these are
+// pulled out as free functions rather than inlined into
+// InventorySkewQuoter's methods)
+// ---------------------------------------------------------------------
+
+double as_reservation_price(double mid, double inventory, double gamma, double sigma,
+                             double time_remaining_s) noexcept {
+    return mid - inventory * gamma * sigma * sigma * time_remaining_s;
+}
+
+double as_optimal_half_spread(double gamma, double sigma, double kappa,
+                               double time_remaining_s) noexcept {
+    return gamma * sigma * sigma * time_remaining_s +
+           (2.0 / gamma) * std::log(1.0 + gamma / kappa);
+}
+
+// ---------------------------------------------------------------------
 // SymmetricQuoter
 // ---------------------------------------------------------------------
 
@@ -173,7 +190,7 @@ double InventorySkewQuoter::reservation_price(const MarketView& view, const Even
     const double mid = view.book().mid();
     const double sigma = realized_sigma(view.now_ns(), cfg_.sigma_window_s);
     const double T_minus_t = remaining_time_s(view.now_ns());
-    return mid - inventory * cfg_.gamma * sigma * sigma * T_minus_t;
+    return as_reservation_price(mid, inventory, cfg_.gamma, sigma, T_minus_t);
 }
 
 double InventorySkewQuoter::half_spread_delta(const MarketView& view, const Event& /*event*/,
@@ -181,8 +198,7 @@ double InventorySkewQuoter::half_spread_delta(const MarketView& view, const Even
     const double sigma = realized_sigma(view.now_ns(), cfg_.sigma_window_s);
     const double kappa = estimate_kappa(view.now_ns());
     const double T_minus_t = remaining_time_s(view.now_ns());
-    return cfg_.gamma * sigma * sigma * T_minus_t +
-           (2.0 / cfg_.gamma) * std::log(1.0 + cfg_.gamma / kappa);
+    return as_optimal_half_spread(cfg_.gamma, sigma, kappa, T_minus_t);
 }
 
 bool InventorySkewQuoter::should_withdraw(const MarketView& /*view*/, const Event& /*event*/,
