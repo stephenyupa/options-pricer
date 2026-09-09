@@ -280,3 +280,131 @@ to exactly zero out the remaining position — priced at the prevailing mid
 rather than resting passively for a fill that the session has run out of
 time to wait for. It flows through the exact same P&L accounting as any
 other fill (Section 6): the cost of flattening is booked, never hidden.
+
+## Metrics
+
+`mm/include/mm/metrics.hpp` + `mm/src/metrics.cpp` own the orchestration
+that everything before this section built toward: `run_backtest()` wraps a
+policy in `RiskManagedQuoter`, drives it through `Replay`, feeds
+`FillModel`, applies `clamp_fill_to_limit` to every fill against the true
+running inventory, flattens at the end via `flatten_at_mid`, and computes
+every metric below from the resulting fill history and the complete
+replayed book. `mm/src/main.cpp` (`mm_backtester`) is the CLI over this —
+one policy, one latency, one CSV row or printed summary per run — and is
+the *only* place any of these numbers are computed; the experiment
+scripts (below) shell out to it repeatedly and never recompute a metric
+themselves.
+
+**P&L decomposition** — three components that sum to total P&L *exactly*,
+by construction, not approximately (`mm/tests/test_invariants.cpp` checks
+this to machine precision). For fill `i` with signed quantity `q_i`
+(+buy/−sell), execution price `p_i`, the contemporaneous mid `m_i`, and
+the mid at a fixed markout horizon `h_i` (5s, clamped to session end):
+
+```
+spread_capture_i    = -q_i * (p_i - m_i)          // edge earned at execution
+adverse_selection_i =  q_i * (h_i - m_i)           // P&L over the 5s after the fill
+inventory_mtm_i      =  q_i * (M - h_i)             // P&L from 5s-after to session end, M = final mid
+```
+
+These three telescope to `q_i * (M - p_i)` — precisely fill `i`'s true
+contribution to total mark-to-market P&L (`cash + inventory*M`) — for any
+horizon, so the identity isn't a property of the specific 5s choice.
+5s was picked as the "official" decomposition horizon because it's the
+middle of the three markout horizons below, not because it's special.
+
+**Markout curves**: for every genuine fill (the end-of-session flatten is
+excluded — it is a forced unwind at the terminal mid, not a market
+event to be adversely selected against, and would just add a
+mechanically-always-zero data point), the same markout formula
+(`signed_qty * (mid_at_horizon - mid_at_fill)`) is computed at +1s, +5s,
+and +30s, and reported as mean/median/stdev, split by side (buy/sell) and
+pooled.
+
+**Fill statistics**: `fill_rate` = genuine fills / total market trades in
+the window (what fraction of the market's own trades did this strategy
+participate in); `quoted_half_spread_mean` / `effective_half_spread_mean`
+= mean half-spread while actively two-sided-quoting vs. mean
+`|fill_px - mid_at_fill|` across fills, in the same units for direct
+comparison; `avg_time_in_queue_s` = mean time between a resting order
+becoming active and the fill that consumed it (tracked by `FillModel`
+itself via `Side::activated_ts_ns`, since it already owns queue
+activation); `fills_per_hour`.
+
+**Risk statistics**: `max_abs_inventory` and `time_at_limit_s` (seconds
+spent with `|inventory|` at the configured cap); `pnl_sharpe_per_minute` =
+mean/stdev of minute-over-minute mark-to-market P&L changes, deliberately
+*not* annualized — a 30-minute session has no meaningful "per year" scale,
+so annualizing would misrepresent rather than clarify; `max_drawdown` =
+largest peak-to-trough decline in the cumulative mark-to-market P&L series.
+
+### Ablation: all four policies
+
+`mm/scripts/run_ablation.py` runs all four policies over the identical
+replay at a fixed `latency_ms=5` (nonzero, so the adverse-selection
+mechanism this whole module measures is actually active — at `latency=0`
+there would be nothing to ablate against). Committed output:
+[`mm/results/ablation.csv`](results/ablation.csv),
+[`mm/results/ablation.png`](results/ablation.png).
+
+| Policy | Mean adverse selection cost/fill | % reduction vs. baseline | Total P&L |
+|---|---|---|---|
+| SymmetricQuoter (baseline) | 0.010347 | — | −18.1987 |
+| InventorySkewQuoter | 0.009416 | 9.0% | −10.3341 |
+| ImbalanceTiltQuoter | 0.009179 | 11.3% | −9.6821 |
+| VolGuardQuoter | 0.008710 | 15.8% | −5.6608 |
+
+("Adverse selection cost" here is the sign-flipped mean 5s markout, so
+"reduction" reads in plain English: a bigger number is a bigger
+improvement.) Each policy strictly reduces mean adverse-selection cost
+over the one before it, monotonically, exactly matching the additive
+construction order. **All four policies still lose money in total** on
+this particular 30-minute window — the baseline's own quoted half-spread
+(`$0.05`) already exceeds the market's own realized (effective) spread
+much of the time, and every policy from `InventorySkewQuoter` onward
+quotes an even *wider* baseline half-spread (`~$0.17-0.30`, from `kappa`'s
+realistic calibration — see "Quoting policies" above) than the prevailing
+`~$0.10` market spread, so none of them are actually competitive with the
+real order book most of the time. **This is reported as it is**: the
+ablation's job is to isolate the effect of each additive mechanism on
+adverse selection, and it does that cleanly and monotonically; it is not
+evidence any of these four, as configured, is a strategy that should be
+traded. A tighter default half-spread would very likely flip several of
+these to profitable — that experiment is future work, not run here,
+because changing `half_spread` isn't what Section 6 asked this experiment
+to isolate.
+
+### Latency sweep: best policy at 0/1/5/25/100ms
+
+`mm/scripts/run_latency_sweep.py` picks the best policy from the ablation
+*objectively* — the highest `total_pnl` row in `ablation.csv`, never
+hand-picked — which was `VolGuardQuoter`, and sweeps
+`FillModelConfig::latency_ms` over `{0, 1, 5, 25, 100}`. Committed output:
+[`mm/results/latency_sweep.csv`](results/latency_sweep.csv),
+[`mm/results/latency_sweep.png`](results/latency_sweep.png) — **the most
+interesting chart in this repo**, and the one that connects directly to
+the broader latency/MEV thesis: `latency_ms` is exactly the window during
+which a quote is known-stale but still resting and fillable, so this is a
+direct measurement of what one-way latency costs a passive quoter.
+
+| latency (ms) | Spread capture | Total P&L | Adverse selection |
+|---|---|---|---|
+| 0 | 0.0061 | −0.1136 | −0.2489 |
+| 1 | −0.4820 | −3.9351 | −4.2843 |
+| 5 | −0.9138 | −5.6608 | −5.6181 |
+| 25 | −2.1836 | −10.7486 | −10.6001 |
+| 100 | −4.4958 | −17.3551 | −12.4221 |
+
+At zero latency, total P&L is essentially flat (−0.11 on a session that
+otherwise moves tens of dollars) — with no window during which a quote is
+known-stale, there is almost nothing to be adversely selected on. By
+100ms, total P&L has degraded to −17.36, over 150x worse, with adverse
+selection alone accounting for the majority of the loss. **This is the
+whole thesis in one number**: the same strategy, the same market data, the
+same everything except how long a stale quote stays exposed — and the
+difference between "fast" and "slow" is the difference between breakeven
+and a substantial loss. This is exactly the mechanism behind why speed
+matters in traditional HFT queue priority and in on-chain MEV races alike:
+being slow to react doesn't just mean missing opportunities, it means
+actively being the counterparty of last resort to everyone who reacted
+first.

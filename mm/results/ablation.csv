@@ -1,0 +1,5 @@
+label,n_fills,fill_rate,quoted_half_spread_mean,effective_half_spread_mean,avg_time_in_queue_s,fills_per_hour,spread_capture,adverse_selection,inventory_mtm,total_pnl,markout_all_1s_mean,markout_all_5s_mean,markout_all_30s_mean,max_abs_inventory,time_at_limit_s,pnl_sharpe_per_minute,max_drawdown
+symmetric_lat5ms,1794,0.0956545,0.05,0.106048,0.571524,3588.31,-0.0229043,-18.5623,0.386566,-18.1987,-0.00652561,-0.0103469,-0.0115658,0.042,0,-1.33894,16.9106
+inventory_skew_lat5ms,959,0.051133,0.176218,0.307616,0.00652346,1918.16,-1.3772,-9.0301,0.0732,-10.3341,-0.00731919,-0.00941616,-0.0112633,0.05,14.223,-0.940815,9.48799
+imbalance_tilt_lat5ms,891,0.0475073,0.172154,0.321574,0.00339618,1782.15,-1.32104,-8.1789,-0.1822,-9.68214,-0.00745477,-0.00917946,-0.0116304,0.05,58.333,-0.913245,8.95631
+vol_guard_lat5ms,645,0.0343908,0.299707,0.313794,0.00383101,1290.11,-0.913799,-5.61805,0.871,-5.66085,-0.00704054,-0.00871016,-0.00955713,0.05,16.381,-0.510677,4.94012

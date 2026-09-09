@@ -44,6 +44,7 @@ void FillModel::apply_pending(std::deque<PendingUpdate>& pending, Side& side, st
         if (side.active) {
             side.px = u.px;
             side.remaining_qty = u.qty;
+            side.activated_ts_ns = u.effective_ts_ns;
         } else {
             side.px = 0.0;
             side.remaining_qty = 0.0;
@@ -118,7 +119,10 @@ std::vector<Fill> FillModel::on_event(const Event& event, const BookState& book)
             bid_.queue_ahead -= event.trade_qty;
         }
         if (fill_qty > 0.0) {
-            fills.push_back(Fill{event.ts_ns, /*is_buy=*/true, bid_.px, fill_qty, book.mid()});
+            const double time_in_queue_s =
+                static_cast<double>(event.ts_ns - bid_.activated_ts_ns) / 1e9;
+            fills.push_back(
+                Fill{event.ts_ns, /*is_buy=*/true, bid_.px, fill_qty, book.mid(), time_in_queue_s});
             bid_.remaining_qty -= fill_qty;
             if (bid_.remaining_qty <= 0.0) {
                 bid_.active = false;
@@ -133,7 +137,10 @@ std::vector<Fill> FillModel::on_event(const Event& event, const BookState& book)
             ask_.queue_ahead -= event.trade_qty;
         }
         if (fill_qty > 0.0) {
-            fills.push_back(Fill{event.ts_ns, /*is_buy=*/false, ask_.px, fill_qty, book.mid()});
+            const double time_in_queue_s =
+                static_cast<double>(event.ts_ns - ask_.activated_ts_ns) / 1e9;
+            fills.push_back(
+                Fill{event.ts_ns, /*is_buy=*/false, ask_.px, fill_qty, book.mid(), time_in_queue_s});
             ask_.remaining_qty -= fill_qty;
             if (ask_.remaining_qty <= 0.0) {
                 ask_.active = false;
