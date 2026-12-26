@@ -18,7 +18,7 @@ I used real bid/ask quotes and simulated the client requests, because public FX 
 | November 15 to December 15, 2023 | EUR/USD | 2,318,597 | Dukascopy |
 | October 1 to November 13, 2026 | EUR/USD, GBP/USD, EUR/GBP, USD/JPY | 11,956,780 | HistData |
 
-The q code ran on [PeachQ](https://github.com/peachq-org/peachq) 0.94, a q-compatible engine. It has not yet been run on KX's own kdb+ or KDB-X.
+The q code runs on KX's KDB-X Community Edition (q version 5, released December 16, 2026) on macOS. All four scripts pass. It also passes on [PeachQ](https://github.com/peachq-org/peachq) 0.94, an independent q-compatible engine.
 
 ## Main chart
 

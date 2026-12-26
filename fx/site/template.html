@@ -26,7 +26,7 @@ table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}th,t
 <div class="band"><div class="in">
 <h1>A EUR/USD dealer’s spread covers about one second of risk</h1>
 <p>A market maker earns half the bid-ask spread and then holds the position. In 2.3 million EUR/USD quotes from November 15 to December 15, 2023, the price typically moved by that much in 0.75 seconds. In a second sample, from October and November 2026, it took 1.02 seconds.</p>
-<p class="mut">Stephen Yupa, December 2026. Computed in Python and reproduced in q: all 71 comparison numbers match. The q scripts ran on PeachQ, a q-compatible engine, and have not yet been run on KX’s own kdb+.</p>
+<p class="mut">Stephen Yupa, December 2026. Computed in Python and reproduced in q: all 71 comparison numbers match. The q scripts run on KDB-X, the current version of KX’s kdb+.</p>
 <div class="hero"><div><div class="ct">Seconds until a typical move equals the half-spread</div><p class="cs">2023 sample, by New York hour, log scale. The 17:00 rollover hour (69 seconds) is off the chart.</p><svg id="c1" role="img" aria-label="Break-even holding time by New York hour, lowest at 8 am at 0.19 seconds"></svg></div>
 <div class="fig"><div><b>0.75 s</b><span>break-even holding time outside the 17:00 hour, 2023 sample (95% interval 0.63 to 0.96)</span></div><div><b>0.139 pip</b><span>average half-spread, about $14 on EUR 1 million</span></div><div><b>0.160 pip</b><span>typical one-second move (root mean square)</span></div><div><b>0.19 s</b><span>break-even at 8 am New York, the tightest hour for a dealer</span></div></div></div>
 </div></div>
