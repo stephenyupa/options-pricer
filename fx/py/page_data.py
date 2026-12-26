@@ -12,3 +12,7 @@ json.dump(D,open('site/data.json','w'),separators=(',',':')); print(len(open('si
 P=json.load(open('out/pairs.json')); D=json.load(open('site/data.json'))
 D['pp']=[dict(pair=x['pair'],pol=x['policy'],v=round(x['pnl'],2),lo=round(x['ci'][0],2),hi=round(x['ci'][1],2),risk=round(x['hsd'])) for x in P['pol'] if x['policy']!='Hedge every deal']
 json.dump(D,open('site/data.json','w'),separators=(',',':'))
+S=pd.read_csv('out/stress.csv').set_index(['sample','case']); D=json.load(open('site/data.json'))
+g=lambda s,c:[round(float(S.loc[(s,c),k]),2) for k in('pnl','lo','hi')]
+D['st']=[dict(n=n,a=g('EURUSD 2023 test',c),b=g('EURUSD 2026',c)) for n,c in(('Base case','base'),('Hedging costs double','hedging costs double'),('20% informed','informed 20%'),('30% informed','informed 30%'),('Quotes 1 s old','quotes 1 s old'))]
+json.dump(D,open('site/data.json','w'),separators=(',',':'))

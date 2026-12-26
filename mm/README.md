@@ -578,6 +578,24 @@ dynamic visible in the ablation table above, where every non-baseline
 policy's calibrated half-spread also exceeds the *typical* real market
 spread.
 
+## Why spread capture is negative
+
+The fill accounting is correct: each fill is booked at the strategy's own
+quoted price, and an independent look-up of the market quote at every fill
+matches the recorded mid. Spread capture turns negative because of latency.
+By the time an old quote is replaced, the market has often already moved
+past it, so the fill happens at a price worse than the current mid.
+
+On a synthetic session with `SymmetricQuoter`, the share of fills where the
+market had already crossed the quote rose from 0% at 0 ms to 17% at 5 ms and
+83% at 100 ms, and spread capture fell from positive to negative with it.
+This check has not been repeated on the Binance session.
+
+It also shows a weakness in the fill model. A resting quote that the market
+crosses should fill at once, but here it waits for the next trade on that
+side. That books some of the loss as negative spread capture that belongs in
+adverse selection, so the split between the two should be read with care.
+
 ## Limitations
 
 Read this section before trusting any number above further than it
