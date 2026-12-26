@@ -7,6 +7,11 @@ tree, and a Crank-Nicolson finite-difference solver — plus a validation
 harness that checks them against each other across a grid of market
 parameters (including a negative rate) and prints the results.
 
+The repository also holds two market-making studies: [`fx/`](fx/README.md), an FX
+microstructure study in q and Python on real EUR/USD, GBP/USD, EUR/GBP and
+USD/JPY quotes, and [`mm/`](mm/README.md), a C++ backtester on Binance futures
+data.
+
 ## Layout
 
 ```

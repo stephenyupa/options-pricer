@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>EUR/USD market making study</title>
+<meta name="description" content="A research write-up on FX market microstructure and market making, using 2.3 million EUR/USD quotes from late 2023 and 12 million quotes on four pairs from October and November 2026. Charts cover bid-ask spreads, volatility, stale quotes, news events, informed clients and a dealer simulation, with q (kdb+) code. White report page with blue and orange charts.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Libre+Caslon+Text&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0d1416);--ink:light-dark(#14161a,#e9eef0);--mut:light-dark(#565d66,#a3aeb3);--rule:light-dark(#d9dde1,#2a3539);--a:light-dark(#0072a3,#2b9fd1);--b:light-dark(#c2571a,#e07a3a);--wash:light-dark(#eef5f8,#132126)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px)}.in{max-width:1120px;margin:auto}
+h1,h2{font-family:"Libre Caslon Text",Georgia,serif;font-weight:400;line-height:1.12;margin:0 0 14px;text-wrap:balance}
+h1{font-size:clamp(32px,5vw,50px);max-width:20em}h2{font-size:clamp(24px,3vw,32px)}
+p{max-width:68ch;margin:0 0 14px}.mut{color:var(--mut)}small,.note{font-size:14px;color:var(--mut)}
+svg{display:block;width:100%;overflow:visible}svg text{font:13px Inter,system-ui,sans-serif;fill:var(--mut)}svg .v{fill:var(--ink);font-weight:500}
+.ct{font-weight:600;margin:18px 0 2px}.cs{font-size:14px;color:var(--mut);margin:0 0 10px;max-width:none}
+section{border-top:1px solid var(--rule)}
+pre{overflow-x:auto;background:var(--wash);padding:16px;font:13px/1.55 ui-monospace,Menlo,monospace;margin:14px 0}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}th,td{text-align:right;padding:9px 8px;border-bottom:1px solid var(--rule);font-size:15px;line-height:1.35}th{font-weight:500;color:var(--mut);vertical-align:bottom}th:first-child,td:first-child{text-align:left}
+#tip{position:fixed;pointer-events:none;background:var(--ink);color:var(--bg);font-size:13px;line-height:1.4;padding:6px 9px;opacity:0;max-width:230px;z-index:9;white-space:pre-line}
+[data-t]:focus{outline:2px solid var(--b)}
+@media(max-width:600px){th,td{font-size:13px;padding:8px 4px}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style></head><body>
+<style>.hero{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:clamp(24px,4vw,56px);margin-top:26px}.fig div{border-top:1px solid var(--rule);padding:12px 0}.fig b{display:block;font:400 34px/1.1 "Libre Caslon Text",Georgia,serif}.fig span{font-size:14px;color:var(--mut)}@media(max-width:760px){.hero{grid-template-columns:minmax(0,1fr)}}</style>
+<div class="band"><div class="in">
+<h1>A EUR/USD dealer’s spread covers about one second of risk</h1>
+<p>A market maker earns half the bid-ask spread and then holds the position. In 2.3 million EUR/USD quotes from November 15 to December 15, 2023, the price typically moved by that much in 0.75 seconds. In a second sample, from October and November 2026, it took 1.02 seconds.</p>
+<p class="mut">Stephen Yupa, December 2026. Computed in Python and reproduced in q: all 71 comparison numbers match. The q scripts ran on PeachQ, a q-compatible engine, and have not yet been run on KX’s own kdb+.</p>
+<div class="hero"><div><div class="ct">Seconds until a typical move equals the half-spread</div><p class="cs">2023 sample, by New York hour, log scale. The 17:00 rollover hour (69 seconds) is off the chart.</p><svg id="c1" role="img" aria-label="Break-even holding time by New York hour, lowest at 8 am at 0.19 seconds"></svg></div>
+<div class="fig"><div><b>0.75 s</b><span>break-even holding time outside the 17:00 hour, 2023 sample (95% interval 0.63 to 0.96)</span></div><div><b>0.139 pip</b><span>average half-spread, about $14 on EUR 1 million</span></div><div><b>0.160 pip</b><span>typical one-second move (root mean square)</span></div><div><b>0.19 s</b><span>break-even at 8 am New York, the tightest hour for a dealer</span></div></div></div>
+</div></div>
+
+<section class="band"><div class="in"><h2>Spreads barely move all day, then jump sevenfold at the roll</h2>
+<p>From 19:00 to 15:59 New York time, the average spread stays between 0.24 and 0.29 pip, even though volatility more than quadruples between the quietest and busiest hours. Dealers are therefore paid least for risk at 8 to 10 am. At 17:00, when the trading day rolls over, the spread averages 1.92 pips.</p>
+<div class="ct">Average spread, pips</div><p class="cs">Weighted by how long each quote was live, by New York hour.</p><svg id="c2" role="img" aria-label="Average spread by hour; flat near 0.26 pip except 1.92 pips at 17:00"></svg></div></section>
+
+<style>.three{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:28px}@media(max-width:760px){.three{grid-template-columns:minmax(0,1fr)}}.key{display:flex;gap:18px;flex-wrap:wrap;font-size:14px;margin:6px 0 12px}.key i{display:inline-block;width:18px;height:3px;vertical-align:middle;margin-right:6px}</style>
+<section class="band"><div class="in"><h2>On news, spreads double or triple while volatility rises 8 to 26 times</h2>
+<p>Dealers widened in the minute before each release, to 1.8 to 2.7 times normal. That still did not keep up with the price. In the first minute the euro fell 40 pips on payrolls and rose 43 pips on the Fed decision. Five more releases in 2026 looked similar: EUR/USD spreads rose to 1.9 to 2.7 times normal and volatility to 12 to 16 times. That is still only eight events.</p>
+<div class="ct">Multiple of a normal day at the same time</div><div class="key"><span><i style="background:var(--b)"></i>Volatility</span><span><i style="background:var(--a)"></i>Spread</span><span class="mut">Minutes from release, log scale</span></div>
+<div class="three" id="c3"></div></div></section>
+
+<style>.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(28px,5vw,64px)}@media(max-width:760px){.two{grid-template-columns:minmax(0,1fr)}}</style>
+<section class="band"><div class="in two"><div><h2>A quote one second old is wrong 14% of the time</h2>
+<p>Here, “wrong” means the market has moved through the old price, so someone could trade against it at a profit. When that happens after one second, the average gap is 0.30 pip, more than twice the half-spread.</p>
+<div class="ct">Chance the market has traded through an old quote</div><p class="cs">By age of quote. The feed updates about every 100 ms at best, so faster speeds cannot be measured here.</p><svg id="c4" role="img" aria-label="Stale quote probability from 1.6% at 100 ms to 51% at 10 seconds"></svg></div>
+<div><h2>At 8 to 10 am, it takes only about 11% informed clients to erase the spread</h2>
+<p>Suppose some clients know where the price will be in 30 seconds and the rest trade at random. Dividing the half-spread by the average 30-second move gives the largest informed share a dealer can absorb.</p>
+<div class="ct">Informed share that uses up the half-spread</div><p class="cs">By New York hour, with 95% intervals. Hours 16 to 18 are left out because the roll dominates them.</p><svg id="c5" role="img" aria-label="Break-even informed share by hour, lowest near 11 percent from 8 to 10 am"></svg></div></div></section>
+
+<section class="band"><div class="in"><h2>Holding inventory looked better at first, then lost money</h2>
+<p>I replayed simulated client requests against the real quotes, chose settings on November 15 to December 1, and scored them on December 4 to 15. Holding up to EUR 20 million without adjusting prices made more in the first period, because the positions happened to go the right way. Shading prices to reduce inventory, and hedging anything beyond EUR 2 million, made less at first but stayed profitable, with about one tenth of the hourly risk. The holding policy’s intervals are too wide to call its later loss anything more than chance.</p>
+<div class="two"><div><div class="ct">Profit per EUR 1 million traded, USD</div><p class="cs">With 95% intervals from resampling days. 10% of clients are informed.</p><svg id="c6" role="img" aria-label="Profit per million by policy in the tuning and test periods"></svg></div>
+<div><div class="ct">Same policy, more informed clients</div><p class="cs">Shade and hedge, December 4 to 15. Profit per EUR 1 million, USD, with 95% band. It reaches zero near 15%.</p><svg id="c7" role="img" aria-label="Test profit falls from 11.6 dollars with no informed clients to minus 20.3 at 40 percent"></svg></div></div>
+<table style="margin-top:28px"><thead><tr><th>December 4 to 15</th><th>Profit per EUR 1m</th><th>Hourly risk (std. dev.)</th><th>Not hedged in market</th></tr></thead><tbody><tr><td>Hedge every deal</td><td>$0.00</td><td>$0</td><td>0%</td></tr><tr><td>Hold, no shading</td><td>−$1.97</td><td>$12,050</td><td>96%</td></tr><tr><td>Shade and hedge past EUR 2m</td><td>$3.59</td><td>$1,175</td><td>93%</td></tr></tbody></table>
+<p class="note" style="margin-top:14px">Averages over 20 simulated client flows. A single flow gives noisier results: for the shading policy, 90% of them landed between −$3.83 and $9.37. Hedging every deal earns exactly zero because the dealer quotes the market spread and pays the same spread to hedge.</p></div></section>
+
+<section class="band"><div class="in"><h2>On four pairs in 2026, the same settings stayed profitable</h2>
+<p>I ran the 2023 settings unchanged on October 1 to November 13, 2026. Shading and hedging made money on every pair. So did simply holding inventory, and on EUR/USD, EUR/GBP and USD/JPY it made more on average, but with about 4 to 9 times the hourly risk. Across both samples, the reliable benefit of shading is lower risk, not higher profit.</p>
+<div class="two"><div><div class="ct">Profit per 1 million of base currency, USD</div><div class="key"><span><i style="background:var(--a)"></i>Shade and hedge past 2m</span><span><i style="background:var(--b)"></i>Hold up to 20m</span></div><p class="cs">With 95% intervals from resampling 32 days. 10% of clients are informed.</p><svg id="c8" role="img" aria-label="Profit by pair for both policies in 2026; every interval is above zero"></svg></div>
+<div><table><thead><tr><th>2026 sample</th><th>Break-even time</th><th>Risk, shade</th><th>Risk, hold</th></tr></thead><tbody><tr><td>USD/JPY</td><td>0.91 s</td><td>$920</td><td>$7,999</td></tr><tr><td>EUR/USD</td><td>1.02 s</td><td>$1,053</td><td>$9,282</td></tr><tr><td>GBP/USD</td><td>3.06 s</td><td>$1,322</td><td>$9,682</td></tr><tr><td>EUR/GBP</td><td>23.8 s</td><td>$1,359</td><td>$5,204</td></tr></tbody></table>
+<p class="note" style="margin-top:14px">Risk is the standard deviation of hourly profit. Do not read this as EUR/GBP being the best pair to trade: it has the widest spread, and I assumed every pair attracts the same number of clients, response to price and informed share.</p></div></div></div></section>
+
+<section class="band"><div class="in two"><div><h2>Two short-term signals are real, but too small to trade</h2>
+<p>The last five seconds do predict the next five: the correlation was positive on 9 of the 10 test days. But it is only 0.023, and the average predicted move is 0.004 pip, about 3% of the half-spread.</p><p>EUR/GBP also drifts back toward the rate implied by EUR/USD and GBP/USD. That signal is stronger, with a correlation of 0.10 in the expected direction on all 10 November test days. Even so, the predicted move never exceeded the half-spread. Either signal could help shade a quote, but I left both out of the dealer’s pricing.</p></div>
+<div><h2>What this does not show</h2>
+<p>The prices are real, but the client flow is simulated. I assumed the 10% informed share, their 30-second foresight, and how clients respond to price.</p>
+<p>The data covers two samples of about a month each, from public feeds (Dukascopy and HistData), not from a bank or an interbank platform. The feeds differ, so 2023 and 2026 are not directly comparable. Hedges are assumed to fill at the quoted price without moving the market.</p></div></div></section>
+
+<section class="band"><div class="in"><h2>The dealer in q</h2>
+<p>One client request at a time: mark the inventory, shade the quote, decide whether the client deals, then hedge what is past the limit. The scan <code>\</code> carries inventory from one request to the next.</p>
+<pre id="code">__STEP__</pre>
+<p>The clients’ 30-second foresight and the stale quotes use as-of joins, which find the last quote at or before a given time:</p>
+<pre>__STALE__</pre>
+<h2 style="margin-top:34px">Method</h2>
+<p>Each simulated day has 2,000 requests of 1 million in the base currency, placed at randomly chosen real ticks, so busy periods get more. The dealer quotes the market spread. A client deals 25% of the time at that price and more often if the quote is better. Shading moves both quotes by 0.2 × inventory × recent volatility, never past the mid-price.</p>
+<p>I tried 42 combinations of shading and hedging limit and picked the best ratio of hourly profit to risk in the first period. A second calculation, using separate code and plain cash accounting, matched the simulation’s profit on one full client flow.</p>
+<p>HistData describes its clock as fixed Eastern Standard Time. In these files, the releases and the daily roll show New York local time instead, except from October 25 to 31, when the files run one hour behind. I corrected for that. The 2026 stamps are whole seconds, so I kept the last quote in each second.</p>
+<p class="note">Data: 2,318,597 Dukascopy EUR/USD ticks from <a href="https://github.com/TsePinDF/eurusd-spread-analysis" style="color:var(--a)">one public GitHub repository</a> and 11,956,780 HistData ticks from <a href="https://github.com/YOUSSEF-prg/efx-signals" style="color:var(--a)">another</a>. Code: <a href="https://github.com/stephenyupa/options-pricer" style="color:var(--a)">github.com/stephenyupa/options-pricer</a>. Release times: 8:30 am Eastern for payrolls and CPI (Bureau of Labor Statistics schedule) and 2:00 pm for the Fed decision. One pip is 0.0001, or $100 on EUR 1 million.</p></div></section>
+<div id="tip" role="status"></div>
+<script>{
+const D=__DATA__,$=i=>document.getElementById(i),tip=$('tip');
+const show=(t,x,y)=>{tip.textContent=t;tip.style.opacity=1;const w=tip.offsetWidth;tip.style.left=Math.max(6,Math.min(innerWidth-w-6,x-w/2))+'px';tip.style.top=(y-tip.offsetHeight-12<4?y+18:y-tip.offsetHeight-12)+'px'};
+const hide=()=>tip.style.opacity=0;
+document.addEventListener('pointermove',e=>{const t=e.target.closest?.('[data-t]');t?show(t.dataset.t,e.clientX,e.clientY):hide()});
+document.addEventListener('pointerdown',e=>{const t=e.target.closest?.('[data-t]');t?show(t.dataset.t,e.clientX,e.clientY):hide()});
+const T=(x,y,s,a='middle',c='')=>`<text x="${x}" y="${y}" text-anchor="${a}" class="${c}">${s}</text>`;
+const G=(x1,x2,y,z)=>`<line x1="${x1}" x2="${x2}" y1="${y}" y2="${y}" stroke="var(--${z?'mut':'rule'})"/>`;
+const hit=(x,y,w,h,t)=>`<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="transparent" data-t="${t}"/>`;
+const hh=h=>h+':00';
+const set=(s,h,m)=>{s.setAttribute('height',h);s.innerHTML=m};
+const path=p=>'M'+p.map(q=>q[0].toFixed(1)+','+q[1].toFixed(1)).join('L');
+const lg=(v,lo,hi)=>Math.log(v/lo)/Math.log(hi/lo);
+function c1(s,W){const H=300,L=38,B=H-28,o=D.hour.filter(d=>d.h!=17),y=v=>B-lg(v,.1,10)*(B-14),bw=(W-L)/24;let m='';
+ for(const v of[.1,1,10])m+=G(L,W,y(v),v==1)+T(L-6,y(v)+4,v+' s','end');
+ const x=h=>L+bw*(h+.5);
+ for(const d of o){const c=d.b<.3?'var(--b)':'var(--a)';m+=`<line x1="${x(d.h)}" x2="${x(d.h)}" y1="${y(1)}" y2="${y(d.b)}" stroke="${c}" stroke-width="2"/><circle cx="${x(d.h)}" cy="${y(d.b)}" r="5" fill="${c}"/>`+hit(x(d.h)-bw/2,0,bw,B,hh(d.h)+' New York\n'+d.b+' s to break even')}
+ m+=T(x(8),y(.188)+22,'0.19 s at 8:00','middle','v');for(const h of[0,4,8,12,16,20])m+=T(x(h),H-6,hh(h));set(s,H,m)}
+function c2(s,W){const H=230,L=30,B=H-28,y=v=>B-v/2*(B-20),bw=(W-L)/24,x=h=>L+bw*h;let m='';for(const v of[0,.5,1,1.5,2])m+=G(L,W,y(v),!v)+T(L-6,y(v)+4,v,'end');
+ for(const d of D.hour)m+=`<path d="M${x(d.h)+1},${B}V${y(d.s)+3}q0,-3 3,-3h${Math.max(0,bw-8)}q3,0 3,3V${B}z" fill="var(--${d.h==17?'b':'a'})"/>`+hit(x(d.h),0,bw,B,hh(d.h)+' New York\n'+d.s.toFixed(2)+' pip');
+ m+=T(x(17.5),y(1.92)-6,'1.92','middle','v')+T(x(8.5),y(.264)-6,'0.26','middle','v');for(const h of[0,4,8,12,16,20])m+=T(x(h)+bw/2,H-6,hh(h));set(s,H,m)}
+function ev(s,W,k){const a=D.ev[k],H=230,L=30,R=W-6,B=H-26,x=m=>L+(m+10)/39*(R-L),y=v=>B-lg(Math.max(v,.5),.5,32)*(B-12);let m='';for(const v of[1,2,4,8,16,32])m+=G(L,R,y(v),v==1)+T(L-5,y(v)+4,v+'×','end');
+ m+=`<line x1="${x(0)}" x2="${x(0)}" y1="6" y2="${B}" stroke="var(--mut)" stroke-dasharray="3 3"/><path d="${path(a.map(d=>[x(d[0]),y(d[2])]))}" fill="none" stroke="var(--b)" stroke-width="2"/><path d="${path(a.map(d=>[x(d[0]),y(d[1])]))}" fill="none" stroke="var(--a)" stroke-width="2"/>`;
+ const w=(R-L)/39;for(const d of a)m+=hit(x(d[0])-w/2,0,w,B,`Minute ${d[0]}\nVolatility ${d[2].toFixed(1)}× normal\nSpread ${d[1].toFixed(1)}× normal`);
+ for(const t of[-10,0,10,20])m+=T(x(t),H-6,t);set(s,H,m)}
+function c4(s,W){const H=250,L=40,R=W-34,B=H-28,x=v=>L+14+lg(v,100,10000)*(R-L-14),y=v=>B-v/60*(B-14);let m='';for(const v of[0,20,40,60])m+=G(L,W,y(v),!v)+T(L-6,y(v)+4,v+'%','end');
+ m+=`<path d="${path(D.stale.map(d=>[x(d[0]),y(d[1])]))}" fill="none" stroke="var(--a)" stroke-width="2"/>`;
+ for(const d of D.stale)m+=`<circle cx="${x(d[0])}" cy="${y(d[1])}" r="4.5" fill="var(--a)" stroke="var(--bg)" stroke-width="2"/>`+hit(x(d[0])-16,0,32,B,`${d[0]>=1000?d[0]/1000+' s':d[0]+' ms'} old\n${d[1]}% traded through (${d[2]} to ${d[3]})\n${d[4]} pip average gap when it is`);
+ m+=T(x(1000)-8,y(13.5)-10,'13.5%','end','v');for(const[v,l]of[[100,'100 ms'],[1000,'1 s'],[10000,'10 s']])m+=T(x(v),H-6,l);set(s,H,m)}
+function c5(s,W){const H=250,L=40,B=H-28,bw=(W-L)/24,x=h=>L+bw*(h+.5),y=v=>B-v/60*(B-14);let m='';for(const v of[0,20,40,60])m+=G(L,W,y(v),!v)+T(L-6,y(v)+4,v+'%','end');
+ for(const d of D.share){const c=d.v<12?'var(--b)':'var(--a)';m+=`<line x1="${x(d.h)}" x2="${x(d.h)}" y1="${y(d.lo)}" y2="${y(d.hi)}" stroke="${c}" stroke-width="2"/><circle cx="${x(d.h)}" cy="${y(d.v)}" r="4.5" fill="${c}"/>`+hit(x(d.h)-bw/2,0,bw,B,`${hh(d.h)} New York\n${d.v}% (${d.lo} to ${d.hi})`)}
+ m+=T(x(9),y(11.7)+24,'11 to 12%','middle','v');for(const h of[0,4,8,12,16,20])m+=T(x(h),H-6,hh(h));set(s,H,m)}
+function c6(s,W){const rows=[['Hold, no shading','Hold, no skew'],['Shade and hedge past EUR 2m','Skew and hedge past limit']],H=250,L=4,R=W-4,x=v=>L+(v+20)/50*(R-L);let m='';for(const v of[-20,-10,0,10,20,30])m+=`<line x1="${x(v)}" x2="${x(v)}" y1="0" y2="${H-26}" stroke="var(--${v?'rule':'mut'})"/>`+T(x(v),H-6,v<0?'−$'+-v:'$'+v,v==-20?'start':v==30?'end':'middle');
+ rows.forEach(([l,k],i)=>{const t=i*112;m+=T(L,t+16,l,'start','v');['train','test'].forEach((q,j)=>{const d=D.pol.find(p=>p.set==q&&p.policy==k),yy=t+42+j*30,c=j?'var(--a)':'var(--mut)',f=v=>(v<0?'−$':'$')+Math.abs(v).toFixed(2);
+ m+=`<line x1="${x(d.lo)}" x2="${x(d.hi)}" y1="${yy}" y2="${yy}" stroke="${c}" stroke-width="2"/><circle cx="${x(d.pnl_m)}" cy="${yy}" r="5.5" fill="${j?c:'var(--bg)'}" stroke="${c}" stroke-width="2"/>`+T(x(d.pnl_m),yy-9,(j?'Test ':'Tuning ')+f(d.pnl_m),'middle','v')+hit(L,yy-15,R-L,30,`${l}, ${j?'December 4 to 15':'November 15 to December 1'}\n${f(d.pnl_m)} (${f(d.lo)} to ${f(d.hi)})`)})});set(s,H,m)}
+function c7(s,W){const H=250,L=40,R=W-10,B=H-28,x=v=>L+v/40*(R-L),y=v=>B-(v+25)/40*(B-10),a=D.tox;let m='';for(const v of[-20,-10,0,10])m+=G(L,R,y(v),!v)+T(L-6,y(v)+4,v<0?'−$'+-v:'$'+v,'end');
+ m+=`<path d="${path(a.map(d=>[x(d[0]),y(d[3])]))}L${path(a.slice().reverse().map(d=>[x(d[0]),y(d[2])])).slice(1)}z" fill="var(--a)" opacity=".16"/><path d="${path(a.map(d=>[x(d[0]),y(d[1])]))}" fill="none" stroke="var(--a)" stroke-width="2"/>`;
+ for(const d of a)m+=`<circle cx="${x(d[0])}" cy="${y(d[1])}" r="4.5" fill="var(--a)" stroke="var(--bg)" stroke-width="2"/>`+hit(x(d[0])-14,0,28,B,`${d[0]}% informed\n${d[1]<0?'−$':'$'}${Math.abs(d[1]).toFixed(2)} (${d[2].toFixed(2)} to ${d[3].toFixed(2)})`);
+ for(const v of[0,10,20,30,40])m+=T(x(v),H-6,v+'%');set(s,H,m)}
+function c8(s,W){const ps=['USDJPY','EURUSD','GBPUSD','EURGBP'],H=250,L=66,R=W-8,x=v=>L+v/55*(R-L);let m='';for(const v of[0,10,20,30,40,50])m+=`<line x1="${x(v)}" x2="${x(v)}" y1="0" y2="${H-26}" stroke="var(--${v?'rule':'mut'})"/>`+T(x(v),H-6,'$'+v);
+ ps.forEach((p,i)=>{const t=i*56+18;m+=T(0,t+14,p.slice(0,3)+'/'+p.slice(3),'start','v');[['Shade and hedge past 2m','a'],['Hold, no shading','b']].forEach(([k,c],j)=>{const d=D.pp.find(q=>q.pair==p&&q.pol==k),y=t+j*20;m+=`<line x1="${x(d.lo)}" x2="${x(d.hi)}" y1="${y}" y2="${y}" stroke="var(--${c})" stroke-width="2"/><circle cx="${x(d.v)}" cy="${y}" r="5" fill="var(--${c})"/>`+hit(L,y-10,R-L,20,`${p.slice(0,3)}/${p.slice(3)}, ${j?'hold up to 20m':'shade and hedge'}\n$${d.v.toFixed(2)} ($${d.lo.toFixed(2)} to $${d.hi.toFixed(2)})\nHourly risk $${d.risk.toLocaleString('en-US')}`)})});set(s,H,m)}
+const names=Object.keys(D.ev);$('c3').innerHTML=names.map((n,i)=>`<div><small style="color:var(--ink);font-weight:500">${n}</small><svg id="e${i}" role="img" aria-label="Spread and volatility multiples around ${n}"></svg></div>`).join('');
+const J=[['c1',c1],['c2',c2],['c4',c4],['c5',c5],['c6',c6],['c7',c7],['c8',c8],...names.map((n,i)=>['e'+i,(s,W)=>ev(s,W,n)])];
+const F=new Map(J.map(([i,f])=>[$(i),f])),ro=new ResizeObserver(es=>es.forEach(e=>{const w=e.target.clientWidth;if(w&&e.target._w!==w){e.target._w=w;F.get(e.target)(e.target,w)}}));F.forEach((f,s)=>ro.observe(s));
+}</script></body></html>
